@@ -429,6 +429,7 @@ class RootHidService(
             val sysfsPath = dis.readUTF()
             val ueventText = dis.readUTF()
             val interfaceHex = dis.readUTF()
+            val usbProductName = dis.readUTF()
             val descLen = dis.readInt()
             val descBytes = ByteArray(descLen.coerceAtLeast(0))
             if (descLen > 0) dis.readFully(descBytes)
@@ -455,6 +456,7 @@ class RootHidService(
                     vendorId = vid,
                     productId = pid,
                     hidName = name,
+                    usbProductName = usbProductName,
                     hidPhys = phys,
                     interfaceNumber = interfaceNumber,
                     sysfsPath = sysfsPath,

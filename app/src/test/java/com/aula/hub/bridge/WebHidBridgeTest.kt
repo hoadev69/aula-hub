@@ -114,4 +114,48 @@ class WebHidBridgeTest {
         )
         assertTrue(reason.contains("vendorId 0x05AC != 0x320F"))
     }
+
+    @Test
+    fun `deviceToJson prefers usbProductName over Linux HID_NAME without altering identity`() {
+        val v9ProPlus = HidrawDeviceInfo(
+            deviceId = "hidraw:320F:22BA:if1:1234",
+            nodeName = "hidraw1",
+            nodePath = "/dev/hidraw1",
+            busType = 0x03,
+            vendorId = 0x320F,
+            productId = 0x22BA,
+            hidName = "RealTek AULA-V9Pro+",
+            usbProductName = "AULA-V9Pro+",
+            hidPhys = "usb-xhci-hcd.2.auto-1.2/input1",
+            interfaceNumber = 1,
+            sysfsPath = "/sys/class/hidraw/hidraw1"
+        )
+
+        val json = WebHidBridge.deviceToJson(v9ProPlus)
+        assertEquals("AULA-V9Pro+", json.getString("productName"))
+        assertEquals(0x320F, json.getInt("vendorId"))
+        assertEquals(0x22BA, json.getInt("productId"))
+        assertEquals("hidraw:320F:22BA:if1:1234", json.getString("deviceId"))
+        assertEquals("RealTek AULA-V9Pro+", v9ProPlus.hidName)
+    }
+
+    @Test
+    fun `deviceToJson falls back to hidName when usbProductName is empty or blank`() {
+        val btOrNoProduct = HidrawDeviceInfo(
+            deviceId = "hidraw:05AC:024F:if0:abcd",
+            nodeName = "hidraw3",
+            nodePath = "/dev/hidraw3",
+            busType = 0x05,
+            vendorId = 0x05AC,
+            productId = 0x024F,
+            hidName = "AULA S75 Pro",
+            usbProductName = "   ",
+            hidPhys = "",
+            interfaceNumber = 0,
+            sysfsPath = "/sys/class/hidraw/hidraw3"
+        )
+
+        val json = WebHidBridge.deviceToJson(btOrNoProduct)
+        assertEquals("AULA S75 Pro", json.getString("productName"))
+    }
 }

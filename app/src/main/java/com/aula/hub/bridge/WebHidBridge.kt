@@ -341,7 +341,7 @@ class WebHidBridge(
                 .put("deviceId", device.deviceId)
                 .put("vendorId", device.vendorId)
                 .put("productId", device.productId)
-                .put("productName", device.hidName)
+                .put("productName", device.usbProductName.ifBlank { device.hidName })
                 .put("opened", device.isOpened)
                 .put("collections", JSONArray(collections))
         }

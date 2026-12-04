@@ -8,6 +8,7 @@ data class HidrawDeviceInfo(
     val vendorId: Int,
     val productId: Int,
     val hidName: String,
+    val usbProductName: String = "",
     val hidPhys: String,
     val interfaceNumber: Int?,
     val sysfsPath: String,

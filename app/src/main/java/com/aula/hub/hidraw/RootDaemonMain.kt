@@ -174,6 +174,7 @@ object RootDaemonMain {
             val ueventFile = File(nodeDir, "device/uevent")
             val ueventText = runCatching { ueventFile.readText() }.getOrElse { "" }
             val interfaceNumHex = findInterfaceNumberHex(nodeDir) ?: ""
+            val usbProductName = HidrawSysfsParser.findUsbProductName(File(nodeDir, "device"))
             val reportDescFile = File(nodeDir, "device/report_descriptor")
             val descBytes = runCatching { reportDescFile.readBytes() }.getOrElse { ByteArray(0) }
             val canonicalSysfs = runCatching { nodeDir.canonicalPath }.getOrElse { nodeDir.absolutePath }
@@ -183,6 +184,7 @@ object RootDaemonMain {
             dos.writeUTF(canonicalSysfs)
             dos.writeUTF(ueventText)
             dos.writeUTF(interfaceNumHex)
+            dos.writeUTF(usbProductName)
             dos.writeInt(descBytes.size)
             dos.write(descBytes)
         }

@@ -1,5 +1,7 @@
 package com.aula.hub.hidraw
 
+import java.io.File
+
 data class HidrawUeventData(
     val busType: Int,
     val vendorId: Int,
@@ -100,5 +102,24 @@ object HidrawSysfsParser {
             }
             else -> null
         }
+    }
+
+    /**
+     * Walks up sysfs from a hidraw `device` directory to locate the nearest USB device node
+     * (identified by `idVendor` + `idProduct`) and reads its `product` string.
+     */
+    fun findUsbProductName(hidrawDeviceDir: File): String {
+        var current: File? = runCatching { hidrawDeviceDir.canonicalFile }.getOrNull()
+        repeat(6) {
+            if (current == null) return ""
+            val hasVidPid = File(current, "idVendor").isFile && File(current, "idProduct").isFile
+            if (hasVidPid) {
+                val productFile = File(current, "product")
+                if (!productFile.isFile) return ""
+                return runCatching { productFile.readText().trim() }.getOrElse { "" }
+            }
+            current = current?.parentFile
+        }
+        return ""
     }
 }

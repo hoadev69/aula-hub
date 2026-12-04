@@ -5,6 +5,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class HidrawSysfsParserTest {
 
@@ -84,5 +86,34 @@ class HidrawSysfsParserTest {
             sysfsPath = "/sys/devices/usb1/1-2/1-2:1.2/0003:320F:22BA.0002/hidraw/hidraw5"
         )
         assertTrue(port1 != port2)
+    }
+
+    @Test
+    fun `findUsbProductName reads nearest USB device product and ignores parent hub or missing product`() {
+        val tmpRoot = Files.createTempDirectory("sysfs_test").toFile()
+        try {
+            val hubDir = File(tmpRoot, "usb2/2-1").apply { mkdirs() }
+            File(hubDir, "idVendor").writeText("1d6b\n")
+            File(hubDir, "idProduct").writeText("0002\n")
+            File(hubDir, "product").writeText("USB Hub\n")
+
+            val usbDevDir = File(hubDir, "2-1.2").apply { mkdirs() }
+            File(usbDevDir, "idVendor").writeText("320f\n")
+            File(usbDevDir, "idProduct").writeText("22ba\n")
+            File(usbDevDir, "product").writeText("AULA-V9Pro+\n")
+
+            val hidDevDir = File(usbDevDir, "2-1.2:1.1/0003:320F:22BA.00F3").apply { mkdirs() }
+            assertEquals("AULA-V9Pro+", HidrawSysfsParser.findUsbProductName(hidDevDir))
+
+            // Missing product on nearest USB device must not fall back to parent hub's product
+            File(usbDevDir, "product").delete()
+            assertEquals("", HidrawSysfsParser.findUsbProductName(hidDevDir))
+
+            // Non-USB device without idVendor/idProduct returns empty
+            val btDir = File(tmpRoot, "bt/0005:1234:5678.0001").apply { mkdirs() }
+            assertEquals("", HidrawSysfsParser.findUsbProductName(btDir))
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
     }
 }
