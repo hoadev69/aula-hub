@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.http.SslError
 import android.util.Log
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
@@ -15,6 +16,9 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestartAlt
@@ -41,6 +46,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -54,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,6 +68,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.aula.hub.bridge.WebHidBridge
 import com.aula.hub.hidraw.HidrawDeviceInfo
 import com.aula.hub.hidraw.RootHidTransport
+import org.json.JSONObject
 import kotlin.math.roundToInt
 
 internal object WebViewZoomCalculator {
@@ -102,7 +110,11 @@ internal object WebViewZoomCalculator {
     }
 }
 
+internal fun shouldSuppressConsoleErrorBanner(message: String): Boolean =
+    message.contains("ViewTransition failed", ignoreCase = true)
+
 private const val OFFICIAL_HUB_URL = "https://hub.aulacn.com/"
+private const val OFFICIAL_HUB_ORIGIN = "https://hub.aulacn.com"
 private const val TAG = "OfficialHubScreen"
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -129,6 +141,11 @@ fun OfficialHubScreen(
     var pageError by remember { mutableStateOf<String?>(null) }
     var rendererDead by remember { mutableStateOf(false) }
     var lastConsoleError by remember { mutableStateOf<String?>(null) }
+
+    var desktopModeEnabled by remember { mutableStateOf(true) }
+    var showDiagnostics by remember { mutableStateOf(false) }
+    var defaultUserAgent by remember { mutableStateOf("") }
+    var diagnosticsInfo by remember { mutableStateOf(WebViewDiagnosticsInfo()) }
 
     val bridge = remember(transport) {
         WebHidBridge(
@@ -165,6 +182,38 @@ fun OfficialHubScreen(
             zoomPercent = clamped
         } finally {
             wv.post { isProgrammaticZoom = false }
+        }
+    }
+
+    fun refreshDiagnostics(wv: WebView) {
+        if (desktopModeEnabled) {
+            wv.evaluateJavascript(WebViewDesktopConfig.buildDesktopViewportScript(), null)
+        }
+        wv.evaluateJavascript(WebViewDesktopConfig.buildDiagnosticsScript()) { rawJson ->
+            val obj = runCatching { JSONObject(rawJson ?: "") }.getOrNull() ?: return@evaluateJavascript
+            if (obj.has("error")) return@evaluateJavascript
+            diagnosticsInfo = WebViewDiagnosticsInfo(
+                innerWidth = obj.optInt("innerWidth"),
+                innerHeight = obj.optInt("innerHeight"),
+                outerWidth = obj.optInt("outerWidth"),
+                outerHeight = obj.optInt("outerHeight"),
+                screenWidth = obj.optInt("screenWidth"),
+                screenHeight = obj.optInt("screenHeight"),
+                availWidth = obj.optInt("availWidth"),
+                availHeight = obj.optInt("availHeight"),
+                clientWidth = obj.optInt("clientWidth"),
+                clientHeight = obj.optInt("clientHeight"),
+                devicePixelRatio = obj.optDouble("devicePixelRatio", 1.0),
+                visualViewportWidth = obj.optDouble("visualViewportWidth", 0.0),
+                visualViewportHeight = obj.optDouble("visualViewportHeight", 0.0),
+                userAgent = obj.optString("userAgent", ""),
+                metaViewport = obj.optString("metaViewport", ""),
+                detectedWarningInfo = obj.optString("detectedWarningInfo").takeIf { it.isNotBlank() && it != "null" },
+                useWideViewPort = wv.settings.useWideViewPort,
+                loadWithOverviewMode = wv.settings.loadWithOverviewMode,
+                textZoom = wv.settings.textZoom,
+                desktopModeEnabled = desktopModeEnabled
+            )
         }
     }
 
@@ -229,6 +278,9 @@ fun OfficialHubScreen(
                             contentDescription = "Reset zoom to ${WebViewZoomCalculator.DEFAULT_ZOOM_PERCENT}%"
                         )
                     }
+                    IconButton(onClick = { showDiagnostics = !showDiagnostics }) {
+                        Icon(Icons.Default.Info, contentDescription = "Toggle WebView diagnostics")
+                    }
                     IconButton(
                         onClick = {
                             pageErrorTitle = null
@@ -261,6 +313,77 @@ fun OfficialHubScreen(
                     progress = { pageProgress / 100f },
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+
+            AnimatedVisibility(visible = showDiagnostics) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Desktop Compatibility Mode",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Switch(
+                                checked = desktopModeEnabled,
+                                onCheckedChange = { enabled ->
+                                    desktopModeEnabled = enabled
+                                    baselineScale = null
+                                    currentScale = null
+                                    appliedZoomForLoad = false
+                                    webViewRef?.let { wv ->
+                                        wv.settings.userAgentString = WebViewDesktopConfig.effectiveUserAgent(
+                                            enabled,
+                                            defaultUserAgent
+                                        )
+                                        wv.reload()
+                                    }
+                                }
+                            )
+                        }
+                        Text(
+                            text = "Viewport: ${diagnosticsInfo.innerWidth}x${diagnosticsInfo.innerHeight} " +
+                                "(client ${diagnosticsInfo.clientWidth}x${diagnosticsInfo.clientHeight}, " +
+                                "vv ${diagnosticsInfo.visualViewportWidth.toInt()}x${diagnosticsInfo.visualViewportHeight.toInt()})",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "Screen: ${diagnosticsInfo.screenWidth}x${diagnosticsInfo.screenHeight} " +
+                                "(avail ${diagnosticsInfo.availWidth}x${diagnosticsInfo.availHeight}) • DPR: ${diagnosticsInfo.devicePixelRatio}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "UA: ${if (desktopModeEnabled) "Desktop (Linux x86_64)" else "Android WebView"} • " +
+                                "Zoom: $zoomPercent% (textZoom=${diagnosticsInfo.textZoom})",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "Meta viewport: ${diagnosticsInfo.metaViewport.ifBlank { "None" }}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "Min-width warning: ${diagnosticsInfo.detectedWarningInfo ?: "None detected"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
             }
 
             if (pageError != null || lastConsoleError != null) {
@@ -327,10 +450,34 @@ fun OfficialHubScreen(
                                 settings.databaseEnabled = true
                                 settings.useWideViewPort = true
                                 settings.loadWithOverviewMode = true
+                                settings.textZoom = 100
+                                if (defaultUserAgent.isEmpty()) {
+                                    defaultUserAgent = settings.userAgentString
+                                }
+                                settings.userAgentString = WebViewDesktopConfig.effectiveUserAgent(
+                                    desktopModeEnabled,
+                                    defaultUserAgent
+                                )
                                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 settings.setSupportZoom(true)
                                 settings.builtInZoomControls = true
                                 settings.displayZoomControls = false
+
+                                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) && desktopModeEnabled) {
+                                    WebViewCompat.addDocumentStartJavaScript(
+                                        this,
+                                        WebViewDesktopConfig.buildDesktopViewportScript(),
+                                        setOf(OFFICIAL_HUB_ORIGIN)
+                                    )
+                                }
+
+                                addOnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                                    val wChanged = (right - left) != (oldRight - oldLeft)
+                                    val hChanged = (bottom - top) != (oldBottom - oldTop)
+                                    if ((wChanged || hChanged) && v is WebView && !isLoading) {
+                                        v.post { refreshDiagnostics(v) }
+                                    }
+                                }
 
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -344,7 +491,7 @@ fun OfficialHubScreen(
                                         val level = consoleMessage.messageLevel()
                                         val msg = "${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})".take(300)
                                         Log.d(TAG, "WebView console [$level]: $msg")
-                                        if (level == ConsoleMessage.MessageLevel.ERROR) {
+                                        if (level == ConsoleMessage.MessageLevel.ERROR && !shouldSuppressConsoleErrorBanner(consoleMessage.message())) {
                                             lastConsoleError = msg
                                         }
                                         return false
@@ -368,6 +515,7 @@ fun OfficialHubScreen(
                                         Log.d(TAG, "onPageFinished: $url")
                                         isLoading = false
                                         if (view != null) {
+                                            refreshDiagnostics(view)
                                             applyTargetZoomAfterLoad(view)
                                         }
                                     }

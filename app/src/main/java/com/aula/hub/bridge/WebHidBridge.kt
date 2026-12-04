@@ -3,6 +3,7 @@ package com.aula.hub.bridge
 import android.annotation.SuppressLint
 import android.net.Uri
 import android.util.Base64
+import android.util.Log
 import android.webkit.WebView
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
@@ -88,7 +89,7 @@ class WebHidBridge(
             ) { _, message, sourceOrigin, _, replyProxy ->
                 if (!isOriginAllowed(sourceOrigin)) return@addWebMessageListener
                 val raw = message.data ?: return@addWebMessageListener
-                handleJsMessage(webView, raw, replyProxy)
+                handleJsMessage(webView, sourceOrigin, raw, replyProxy)
             }
         }
 
@@ -127,7 +128,12 @@ class WebHidBridge(
     private fun isOriginAllowed(origin: Uri): Boolean =
         origin.scheme == "https" && origin.host == "hub.aulacn.com"
 
-    private fun handleJsMessage(webView: WebView, raw: String, replyProxy: JavaScriptReplyProxy) {
+    private fun handleJsMessage(
+        webView: WebView,
+        sourceOrigin: Uri,
+        raw: String,
+        replyProxy: JavaScriptReplyProxy
+    ) {
         val req = runCatching { JSONObject(raw) }.getOrNull() ?: return
         val id = req.optInt("id", 0)
         val method = req.optString("method", "")
@@ -135,6 +141,7 @@ class WebHidBridge(
 
         scope.launch {
             try {
+                logDiag("origin=${sourceOrigin} op=$method")
                 val result = when (method) {
                     "getDevices" -> handleGetDevices()
                     "requestDevice" -> handleRequestDevice(params)
@@ -171,6 +178,8 @@ class WebHidBridge(
         } else {
             allDevices.filter { dev -> filters.any { it.matches(dev) } }
         }
+
+        logDiag(buildRequestDeviceDiagnosticLog(filtersJson, filters, allDevices, candidates))
 
         val chosen = suspendCancellableCoroutine<List<HidrawDeviceInfo>> { cont ->
             onRequestDevicePicker(candidates) { selected ->
@@ -263,8 +272,68 @@ class WebHidBridge(
         return out
     }
 
+    private fun logDiag(message: String) {
+        runCatching { Log.d(TAG, message) }
+    }
+
     companion object {
+        private const val TAG = "WebHidBridge"
         private val ALLOWED_ORIGINS = setOf("https://hub.aulacn.com")
+
+        internal fun describeDeviceSummary(device: HidrawDeviceInfo): String {
+            val cols = device.parsedDescriptor?.collections.orEmpty()
+            val colSummary = if (cols.isEmpty()) {
+                "collections=0"
+            } else {
+                "collections=${cols.size} [" + cols.joinToString(",") {
+                    "0x%04X:0x%04X".format(it.usagePage, it.usage)
+                } + "]"
+            }
+            return "${device.vidHex}:${device.pidHex} if=#${device.interfaceNumber ?: "?"} ($colSummary)"
+        }
+
+        internal fun explainFilterRejection(
+            device: HidrawDeviceInfo,
+            filters: List<WebHidFilter>
+        ): String {
+            if (filters.isEmpty()) return "no filters"
+            val reasons = filters.mapIndexed { idx, f ->
+                val reason = when {
+                    f.vendorId != null && device.vendorId != f.vendorId ->
+                        "vendorId ${device.vidHex} != 0x%04X".format(f.vendorId)
+                    f.productId != null && device.productId != f.productId ->
+                        "productId ${device.pidHex} != 0x%04X".format(f.productId)
+                    f.usagePage != null || f.usage != null -> {
+                        val cols = device.parsedDescriptor?.collections.orEmpty()
+                        if (cols.isEmpty()) {
+                            "no parsed collections"
+                        } else {
+                            "no collection matches usagePage=${f.usagePage?.let { "0x%04X".format(it) } ?: "*"}, usage=${f.usage?.let { "0x%04X".format(it) } ?: "*"}"
+                        }
+                    }
+                    else -> "matched"
+                }
+                "f[$idx]: $reason"
+            }
+            return reasons.joinToString("; ")
+        }
+
+        internal fun buildRequestDeviceDiagnosticLog(
+            filtersJson: JSONArray,
+            filters: List<WebHidFilter>,
+            allDevices: List<HidrawDeviceInfo>,
+            candidates: List<HidrawDeviceInfo>
+        ): String = buildString {
+            appendLine("requestDevice filters=${filtersJson}")
+            appendLine("totalDevices=${allDevices.size}, matchedDevices=${candidates.size}")
+            val matchedIds = candidates.map { it.deviceId }.toSet()
+            allDevices.filter { it.deviceId !in matchedIds }.forEach { rejected ->
+                appendLine("  REJECTED ${describeDeviceSummary(rejected)} -> ${explainFilterRejection(rejected, filters)}")
+            }
+            candidates.forEach { accepted ->
+                appendLine("  MATCHED  ${describeDeviceSummary(accepted)}")
+            }
+        }
 
         fun deviceToJson(device: HidrawDeviceInfo): JSONObject {
             val collections = device.parsedDescriptor?.collections.orEmpty().map(::collectionToJson)

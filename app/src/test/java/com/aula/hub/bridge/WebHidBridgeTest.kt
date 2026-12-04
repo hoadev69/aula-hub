@@ -1,5 +1,6 @@
 package com.aula.hub.bridge
 
+import com.aula.hub.hidraw.HidCollectionNode
 import com.aula.hub.hidraw.HidInputReportEvent
 import com.aula.hub.hidraw.HidParsedDescriptor
 import com.aula.hub.hidraw.HidrawDeviceInfo
@@ -12,6 +13,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -70,5 +72,46 @@ class WebHidBridgeTest {
                 runBlocking { bridge.openDeviceForBridge("dev-bridge-2") {} }
             }
         }
+    }
+
+    @Test
+    fun `diagnostic summary and filter rejection reasons identify VID PID and usagePage`() {
+        val keyboard = HidrawDeviceInfo(
+            deviceId = "kbd",
+            nodeName = "hidraw7",
+            nodePath = "/dev/hidraw7",
+            busType = 0x03,
+            vendorId = 0x05AC,
+            productId = 0x024F,
+            hidName = "AULA S75 Pro",
+            hidPhys = "usb-1",
+            interfaceNumber = 4,
+            sysfsPath = "/sys/class/hidraw/hidraw7",
+            parsedDescriptor = HidParsedDescriptor(
+                rawBytes = ByteArray(0),
+                collections = listOf(
+                    HidCollectionNode(
+                        collectionType = 0x01,
+                        usagePage = 0xFF59,
+                        usage = 0x0061,
+                        children = emptyList(),
+                        reports = emptyList()
+                    )
+                ),
+                reportSummaries = emptyList(),
+                warnings = emptyList()
+            )
+        )
+
+        val summary = WebHidBridge.describeDeviceSummary(keyboard)
+        assertTrue(summary.contains("0x05AC:0x024F"))
+        assertTrue(summary.contains("if=#4"))
+        assertTrue(summary.contains("0xFF59:0x0061"))
+
+        val reason = WebHidBridge.explainFilterRejection(
+            keyboard,
+            listOf(WebHidFilter(vendorId = 0x320F, productId = 0x22BA, usagePage = 0xFF00, usage = null))
+        )
+        assertTrue(reason.contains("vendorId 0x05AC != 0x320F"))
     }
 }
