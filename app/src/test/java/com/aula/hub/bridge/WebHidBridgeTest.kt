@@ -116,7 +116,7 @@ class WebHidBridgeTest {
     }
 
     @Test
-    fun `deviceToJson prefers usbProductName over Linux HID_NAME without altering identity`() {
+    fun `resolveWebHidProductName prefers usbProductName over Linux HID_NAME without altering identity`() {
         val v9ProPlus = HidrawDeviceInfo(
             deviceId = "hidraw:320F:22BA:if1:1234",
             nodeName = "hidraw1",
@@ -131,17 +131,16 @@ class WebHidBridgeTest {
             sysfsPath = "/sys/class/hidraw/hidraw1"
         )
 
-        val json = WebHidBridge.deviceToJson(v9ProPlus)
-        assertEquals("AULA-V9Pro+", json.getString("productName"))
-        assertEquals(0x320F, json.getInt("vendorId"))
-        assertEquals(0x22BA, json.getInt("productId"))
-        assertEquals("hidraw:320F:22BA:if1:1234", json.getString("deviceId"))
+        assertEquals("AULA-V9Pro+", WebHidBridge.resolveWebHidProductName(v9ProPlus))
+        assertEquals(0x320F, v9ProPlus.vendorId)
+        assertEquals(0x22BA, v9ProPlus.productId)
+        assertEquals("hidraw:320F:22BA:if1:1234", v9ProPlus.deviceId)
         assertEquals("RealTek AULA-V9Pro+", v9ProPlus.hidName)
     }
 
     @Test
-    fun `deviceToJson falls back to hidName when usbProductName is empty or blank`() {
-        val btOrNoProduct = HidrawDeviceInfo(
+    fun `resolveWebHidProductName falls back to hidName when usbProductName is empty`() {
+        val device = HidrawDeviceInfo(
             deviceId = "hidraw:05AC:024F:if0:abcd",
             nodeName = "hidraw3",
             nodePath = "/dev/hidraw3",
@@ -149,13 +148,31 @@ class WebHidBridgeTest {
             vendorId = 0x05AC,
             productId = 0x024F,
             hidName = "AULA S75 Pro",
-            usbProductName = "   ",
+            usbProductName = "",
             hidPhys = "",
             interfaceNumber = 0,
             sysfsPath = "/sys/class/hidraw/hidraw3"
         )
 
-        val json = WebHidBridge.deviceToJson(btOrNoProduct)
-        assertEquals("AULA S75 Pro", json.getString("productName"))
+        assertEquals("AULA S75 Pro", WebHidBridge.resolveWebHidProductName(device))
+    }
+
+    @Test
+    fun `resolveWebHidProductName falls back to hidName when usbProductName is whitespace`() {
+        val device = HidrawDeviceInfo(
+            deviceId = "hidraw:05AC:024F:if0:ef01",
+            nodeName = "hidraw3",
+            nodePath = "/dev/hidraw3",
+            busType = 0x05,
+            vendorId = 0x05AC,
+            productId = 0x024F,
+            hidName = "AULA S75 Pro",
+            usbProductName = "   \t\n ",
+            hidPhys = "",
+            interfaceNumber = 0,
+            sysfsPath = "/sys/class/hidraw/hidraw3"
+        )
+
+        assertEquals("AULA S75 Pro", WebHidBridge.resolveWebHidProductName(device))
     }
 }

@@ -335,13 +335,16 @@ class WebHidBridge(
             }
         }
 
+        internal fun resolveWebHidProductName(device: HidrawDeviceInfo): String =
+            device.usbProductName.ifBlank { device.hidName }
+
         fun deviceToJson(device: HidrawDeviceInfo): JSONObject {
             val collections = device.parsedDescriptor?.collections.orEmpty().map(::collectionToJson)
             return JSONObject()
                 .put("deviceId", device.deviceId)
                 .put("vendorId", device.vendorId)
                 .put("productId", device.productId)
-                .put("productName", device.usbProductName.ifBlank { device.hidName })
+                .put("productName", resolveWebHidProductName(device))
                 .put("opened", device.isOpened)
                 .put("collections", JSONArray(collections))
         }
