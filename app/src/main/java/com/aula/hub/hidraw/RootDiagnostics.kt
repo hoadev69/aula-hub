@@ -27,15 +27,19 @@ data class SuExecProbeResult(
 )
 
 data class RootDiagnosticReport(
+    val packageName: String,
     val appUid: Int,
     val appPid: Int,
     val pathEnv: String?,
     val candidateProbes: List<SuCandidateProbe>,
-    val execProbe: SuExecProbeResult?
+    val mountInfoLines: List<String>,
+    val execProbe: SuExecProbeResult?,
+    val classification: String
 ) {
     fun formatReport(): String = buildString {
-        appendLine("App UID=$appUid, PID=$appPid")
+        appendLine("Package=$packageName, UID=$appUid, PID=$appPid")
         appendLine("PATH=${pathEnv ?: "<null>"}")
+        appendLine("Classification=$classification")
         appendLine("--- Candidate Probes ---")
         candidateProbes.forEach { p ->
             appendLine(
@@ -44,9 +48,15 @@ data class RootDiagnosticReport(
                     (p.error?.let { ", err=$it" } ?: "")
             )
         }
-        appendLine("--- Exec Probe (${execProbe?.attemptedPath ?: "candidate"} -c id) ---")
+        appendLine("--- /proc/self/mountinfo (filtered) ---")
+        if (mountInfoLines.isEmpty()) {
+            appendLine("<no matching mountinfo lines>")
+        } else {
+            mountInfoLines.forEach { appendLine(it) }
+        }
+        appendLine("--- Exec Probe (${execProbe?.attemptedPath ?: "/system/bin/su"} -c id) ---")
         if (execProbe == null) {
-            appendLine("Skipped (no visible candidate).")
+            appendLine("Skipped.")
         } else {
             appendLine(
                 "path=${execProbe.attemptedPath}, exit=${execProbe.exitCode}, timedOut=${execProbe.timedOut}, " +
@@ -93,7 +103,44 @@ object RootDiagnostics {
         )
     }
 
+    fun readFilteredMountInfo(): List<String> {
+        val keywords = listOf("system", "/su", "ksu", "kernelsu", "overlay", "magisk", "apatch")
+        return runCatching {
+            File("/proc/self/mountinfo").useLines { lines ->
+                lines.filter { line ->
+                    val lower = line.lowercase()
+                    keywords.any { kw -> lower.contains(kw) }
+                }.take(25).toList()
+            }
+        }.getOrElse { err ->
+            listOf("Failed to read /proc/self/mountinfo: ${err.javaClass.simpleName}: ${err.message}")
+        }
+    }
+
+    fun classifyDiagnostic(
+        probes: List<SuCandidateProbe>,
+        execProbe: SuExecProbeResult?
+    ): String {
+        if (execProbe != null && execProbe.exitCode == 0 && execProbe.stdout.contains("uid=0")) {
+            return "ROOT_GRANTED"
+        }
+        val anyExists = probes.any { it.exists }
+        val anyExec = probes.any { it.canExecute }
+        val excLower = (execProbe?.exception ?: "").lowercase()
+        val stderrLower = (execProbe?.stderr ?: "").lowercase()
+        return when {
+            !anyExists && (excLower.contains("no such file") || excLower.contains("error=2")) ->
+                "BINARY_NOT_VISIBLE (su absent in app namespace / KernelSU sucompat inactive for this UID)"
+            anyExists && !anyExec ->
+                "PERMISSION_DENIED (su visible but not executable)"
+            execProbe != null && (excLower.contains("permission") || stderrLower.contains("denied") || execProbe.exitCode != null) ->
+                "PERMISSION_DENIED (exec failed or su denied)"
+            else -> "BINARY_NOT_VISIBLE"
+        }
+    }
+
     suspend fun runFullDiagnostics(
+        packageName: String = "unknown",
         launcher: RootLauncher = RootLauncher(),
         probeFn: (String) -> SuCandidateProbe = ::probeCandidate
     ): RootDiagnosticReport = withContext(Dispatchers.IO) {
@@ -102,23 +149,20 @@ object RootDiagnostics {
         val pathEnv = System.getenv("PATH")
 
         val probes = launcher.candidatePaths().map(probeFn)
-        val visibleCandidate = probes.firstOrNull { it.exists }?.path
-            ?: if (probes.any { it.path == "/system/bin/su" }) "/system/bin/su" else null
-
-        val execProbe = visibleCandidate?.let { suPath ->
-            if (probes.firstOrNull { it.path == suPath }?.exists == true) {
-                probeSuId(suPath)
-            } else {
-                null
-            }
-        }
+        val mountLines = readFilteredMountInfo()
+        val probeTarget = probes.firstOrNull { it.exists }?.path ?: "/system/bin/su"
+        val execProbe = probeSuId(probeTarget)
+        val classification = classifyDiagnostic(probes, execProbe)
 
         val report = RootDiagnosticReport(
+            packageName = packageName,
             appUid = uid,
             appPid = pid,
             pathEnv = pathEnv,
             candidateProbes = probes,
-            execProbe = execProbe
+            mountInfoLines = mountLines,
+            execProbe = execProbe,
+            classification = classification
         )
         runCatching { Log.d(TAG, report.formatReport()) }
         report

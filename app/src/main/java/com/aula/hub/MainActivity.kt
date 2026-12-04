@@ -39,7 +39,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             val colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
             MaterialTheme(colorScheme = colorScheme) {
-                AulaHubApp(rootHidService = rootHidService)
+                AulaHubApp(
+                    packageName = applicationContext.packageName,
+                    rootHidService = rootHidService
+                )
             }
         }
     }
@@ -51,7 +54,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AulaHubApp(rootHidService: RootHidService) {
+private fun AulaHubApp(
+    packageName: String,
+    rootHidService: RootHidService
+) {
     val devices by rootHidService.registry.devices.collectAsState()
     val rootState by rootHidService.registry.rootState.collectAsState()
     val statusMessage by rootHidService.registry.statusMessage.collectAsState()
@@ -86,7 +92,7 @@ private fun AulaHubApp(rootHidService: RootHidService) {
                     scope.launch {
                         isRunningDiagnostics = true
                         try {
-                            val report = RootDiagnostics.runFullDiagnostics()
+                            val report = RootDiagnostics.runFullDiagnostics(packageName = packageName)
                             rootDiagnosticsText = report.formatReport()
                         } finally {
                             isRunningDiagnostics = false

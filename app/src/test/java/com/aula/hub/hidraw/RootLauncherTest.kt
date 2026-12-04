@@ -127,9 +127,10 @@ class RootLauncherTest {
     }
 
     @Test
-    fun `diagnostic report formats candidate probes and exec status`() {
+    fun `diagnostic report formats candidate probes, mountinfo, and classification`() {
         val report = RootDiagnosticReport(
-            appUid = 10400,
+            packageName = "com.aula.hub",
+            appUid = 10444,
             appPid = 12345,
             pathEnv = "/product/bin:/apex/com.android.runtime/bin",
             candidateProbes = listOf(
@@ -143,11 +144,21 @@ class RootLauncherTest {
                     error = null
                 )
             ),
-            execProbe = null
+            mountInfoLines = listOf("8409 8370 254:7 / /system_ext ro,relatime"),
+            execProbe = SuExecProbeResult(
+                attemptedPath = "/system/bin/su",
+                exitCode = null,
+                timedOut = false,
+                stdout = "",
+                stderr = "",
+                exception = "IOException: error=2, No such file or directory"
+            ),
+            classification = "BINARY_NOT_VISIBLE"
         )
         val formatted = report.formatReport()
-        assertTrue(formatted.contains("App UID=10400, PID=12345"))
+        assertTrue(formatted.contains("Package=com.aula.hub, UID=10444, PID=12345"))
         assertTrue(formatted.contains("/system/bin/su: exists=false"))
-        assertTrue(formatted.contains("Skipped (no visible candidate)."))
+        assertTrue(formatted.contains("/system_ext"))
+        assertTrue(formatted.contains("Classification=BINARY_NOT_VISIBLE"))
     }
 }
