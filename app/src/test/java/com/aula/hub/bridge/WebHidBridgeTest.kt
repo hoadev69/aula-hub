@@ -45,28 +45,30 @@ class WebHidBridgeTest {
     }
 
     @Test
-    fun `detach closes only bridge-opened handles and is idempotent`() = runBlocking {
-        val fake = FakeTransport()
-        val bridge = WebHidBridge(
-            transport = fake,
-            onRequestDevicePicker = { _, cb -> cb(emptyList()) },
-            mainDispatcher = Dispatchers.Unconfined
-        )
+    fun `detach closes only bridge-opened handles and is idempotent`() {
+        runBlocking {
+            val fake = FakeTransport()
+            val bridge = WebHidBridge(
+                transport = fake,
+                onRequestDevicePicker = { _, cb -> cb(emptyList()) },
+                mainDispatcher = Dispatchers.Unconfined
+            )
 
-        bridge.openDeviceForBridge("dev-bridge-1") {}
-        assertEquals(listOf("dev-bridge-1"), fake.opened)
+            bridge.openDeviceForBridge("dev-bridge-1") {}
+            assertEquals(listOf("dev-bridge-1"), fake.opened)
 
-        bridge.detach()
-        // Wait briefly for IO cleanup coroutine
-        Thread.sleep(100)
-        // Second detach should be a no-op
-        bridge.detach()
-        Thread.sleep(50)
+            bridge.detach()
+            // Wait briefly for IO cleanup coroutine
+            Thread.sleep(100)
+            // Second detach should be a no-op
+            bridge.detach()
+            Thread.sleep(50)
 
-        assertEquals(listOf("dev-bridge-1"), fake.closed)
+            assertEquals(listOf("dev-bridge-1"), fake.closed)
 
-        assertThrows(IllegalStateException::class.java) {
-            runBlocking { bridge.openDeviceForBridge("dev-bridge-2") {} }
+            assertThrows(IllegalStateException::class.java) {
+                runBlocking { bridge.openDeviceForBridge("dev-bridge-2") {} }
+            }
         }
     }
 }
