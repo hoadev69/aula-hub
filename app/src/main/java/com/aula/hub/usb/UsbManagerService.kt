@@ -144,12 +144,21 @@ class UsbManagerService(
             return@withContext
         }
 
-        val inspections = mutableMapOf<Int, HidInterfaceInspection>()
+        val inspections = mutableMapOf<UsbInterfaceKey, HidInterfaceInspection>()
         try {
+            val rawParseResult = UsbRawDescriptorParser.parse(connection.rawDescriptors)
             for (i in 0 until device.interfaceCount) {
                 val intf = device.getInterface(i)
                 if (intf.interfaceClass == android.hardware.usb.UsbConstants.USB_CLASS_HID) {
-                    inspections[intf.id] = HidDescriptorReader.readAndParse(connection, intf)
+                    val key = UsbInterfaceKey(
+                        interfaceNumber = intf.id,
+                        alternateSetting = intf.alternateSetting
+                    )
+                    inspections[key] = HidDescriptorReader.readAndParse(
+                        connection = connection,
+                        usbInterface = intf,
+                        rawDescriptorResult = rawParseResult
+                    )
                 }
             }
         } finally {

@@ -15,7 +15,7 @@ data class UsbDeviceInfo(
     val deviceProtocol: Int,
     val hasPermission: Boolean,
     val interfaces: List<UsbInterfaceInfo>,
-    val hidInspections: Map<Int, HidInterfaceInspection> = emptyMap()
+    val hidInspections: Map<UsbInterfaceKey, HidInterfaceInspection> = emptyMap()
 ) {
     val vidHex: String
         get() = "0x%04X".format(vendorId)
@@ -43,7 +43,7 @@ data class UsbDeviceInfo(
         fun from(
             device: UsbDevice,
             hasPermission: Boolean,
-            existingInspections: Map<Int, HidInterfaceInspection> = emptyMap()
+            existingInspections: Map<UsbInterfaceKey, HidInterfaceInspection> = emptyMap()
         ): UsbDeviceInfo {
             val intfs = (0 until device.interfaceCount).map { idx ->
                 UsbInterfaceInfo.from(device.getInterface(idx))

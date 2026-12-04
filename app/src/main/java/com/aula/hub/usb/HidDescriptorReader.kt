@@ -88,9 +88,22 @@ sealed interface HidInspectionResult {
     data class Error(val reason: String) : HidInspectionResult
 }
 
+enum class HidReadOutcome(val label: String) {
+    RAW_METADATA_UNAVAILABLE("Raw descriptor metadata unavailable"),
+    HID_CLASS_DESCRIPTOR_NOT_FOUND("HID class descriptor not found"),
+    REPORT_DESCRIPTOR_TRANSFER_FAILED("Report descriptor transfer failed"),
+    REPORT_DESCRIPTOR_READ_SUCCESS("Report descriptor successfully read"),
+    INTERFACE_CLAIM_FAILED("Interface claim failed")
+}
+
 data class HidInterfaceInspection(
     val interfaceId: Int,
+    val alternateSetting: Int,
+    val hidClassInfo: HidClassDescriptorInfo?,
+    val expectedReportLength: Int?,
+    val outcome: HidReadOutcome,
     val claimedTemporarily: Boolean,
+    val metadataNotes: List<String> = emptyList(),
     val result: HidInspectionResult
 )
 
@@ -106,18 +119,24 @@ object HidDescriptorReader {
     private const val USB_RECIP_INTERFACE = 0x01
     private const val REQ_GET_DESCRIPTOR = 0x06
     private const val HID_DESC_TYPE_REPORT = 0x22
-    private const val MAX_DESCRIPTOR_SIZE = 4096
+    private const val MAX_DESCRIPTOR_SIZE = 16384
+    private const val FALLBACK_DESCRIPTOR_SIZE = 4096
     private const val CONTROL_TIMEOUT_MS = 1500
     private const val MAX_REPORT_SIZE_BITS = 65536L
     private const val MAX_REPORT_COUNT = 65536L
 
     fun readAndParse(
         connection: UsbDeviceConnection,
-        usbInterface: UsbInterface
+        usbInterface: UsbInterface,
+        rawDescriptorResult: UsbRawDescriptorParseResult = UsbRawDescriptorParser.parse(connection.rawDescriptors)
     ): HidInterfaceInspection {
         if (usbInterface.interfaceClass != UsbConstants.USB_CLASS_HID) {
             return HidInterfaceInspection(
                 interfaceId = usbInterface.id,
+                alternateSetting = usbInterface.alternateSetting,
+                hidClassInfo = null,
+                expectedReportLength = null,
+                outcome = HidReadOutcome.HID_CLASS_DESCRIPTOR_NOT_FOUND,
                 claimedTemporarily = false,
                 result = HidInspectionResult.Error(
                     "Interface ${usbInterface.id} is not HID (class=0x%02X)".format(usbInterface.interfaceClass)
@@ -125,15 +144,84 @@ object HidDescriptorReader {
             )
         }
 
+        val metadataNotes = mutableListOf<String>()
+        val hidClassInfo = if (rawDescriptorResult.isAvailable) {
+            rawDescriptorResult.findHidDescriptor(usbInterface.id, usbInterface.alternateSetting)
+        } else {
+            null
+        }
+
+        val expectedLength = hidClassInfo?.reportDescriptorLength
+        val requestLength: Int = when {
+            !rawDescriptorResult.isAvailable -> {
+                metadataNotes.add(
+                    "Raw USB descriptor metadata unavailable; using bounded fallback buffer ($FALLBACK_DESCRIPTOR_SIZE bytes, does not guarantee retrieval)."
+                )
+                FALLBACK_DESCRIPTOR_SIZE
+            }
+            hidClassInfo == null && rawDescriptorResult.isComplete -> {
+                return HidInterfaceInspection(
+                    interfaceId = usbInterface.id,
+                    alternateSetting = usbInterface.alternateSetting,
+                    hidClassInfo = null,
+                    expectedReportLength = null,
+                    outcome = HidReadOutcome.HID_CLASS_DESCRIPTOR_NOT_FOUND,
+                    claimedTemporarily = false,
+                    metadataNotes = listOf(
+                        "Complete raw configuration descriptors contain no HID class descriptor (0x21) for interface #${usbInterface.id} alt ${usbInterface.alternateSetting}; skipped GET_DESCRIPTOR(0x22)."
+                    ),
+                    result = HidInspectionResult.Error(
+                        "No HID class descriptor (0x21) found in complete raw descriptors for interface #${usbInterface.id} (alt ${usbInterface.alternateSetting})."
+                    )
+                )
+            }
+            hidClassInfo == null -> {
+                metadataNotes.add(
+                    "Raw USB descriptors were incomplete and no HID class descriptor (0x21) was found for interface #${usbInterface.id} alt ${usbInterface.alternateSetting}; " +
+                        "using bounded fallback buffer ($FALLBACK_DESCRIPTOR_SIZE bytes, does not guarantee retrieval)."
+                )
+                FALLBACK_DESCRIPTOR_SIZE
+            }
+            expectedLength == null -> {
+                metadataNotes.add(
+                    "HID class descriptor (0x21) found (bcdHID=${hidClassInfo.bcdHidFormatted}), but no Report Descriptor (0x22) entry was listed; " +
+                        "using bounded fallback buffer ($FALLBACK_DESCRIPTOR_SIZE bytes, does not guarantee retrieval)."
+                )
+                FALLBACK_DESCRIPTOR_SIZE
+            }
+            else -> {
+                val lengthError = validateExpectedReportLength(expectedLength)
+                if (lengthError != null) {
+                    return HidInterfaceInspection(
+                        interfaceId = usbInterface.id,
+                        alternateSetting = usbInterface.alternateSetting,
+                        hidClassInfo = hidClassInfo,
+                        expectedReportLength = expectedLength,
+                        outcome = HidReadOutcome.REPORT_DESCRIPTOR_TRANSFER_FAILED,
+                        claimedTemporarily = false,
+                        metadataNotes = metadataNotes,
+                        result = HidInspectionResult.Error(lengthError)
+                    )
+                }
+                expectedLength
+            }
+        }
+
         // First try standard EP0 GET_DESCRIPTOR without claiming the interface,
         // so normal keyboard/mouse input is untouched.
-        val buffer = ByteArray(MAX_DESCRIPTOR_SIZE)
+        val buffer = ByteArray(requestLength)
         val directRead = controlGetReportDescriptor(connection, usbInterface.id, buffer)
         if (directRead > 0) {
             val raw = buffer.copyOf(directRead)
+            metadataNotes.addAll(evaluateReportReadLength(raw.size, expectedLength))
             return HidInterfaceInspection(
                 interfaceId = usbInterface.id,
+                alternateSetting = usbInterface.alternateSetting,
+                hidClassInfo = hidClassInfo,
+                expectedReportLength = expectedLength,
+                outcome = HidReadOutcome.REPORT_DESCRIPTOR_READ_SUCCESS,
                 claimedTemporarily = false,
+                metadataNotes = metadataNotes,
                 result = HidInspectionResult.Success(parseReportDescriptor(raw))
             )
         }
@@ -141,12 +229,22 @@ object HidDescriptorReader {
         // Fallback: explicitly claim with force=false and always release afterward.
         val claimed = connection.claimInterface(usbInterface, false)
         if (!claimed) {
+            val outcome = when {
+                !rawDescriptorResult.isAvailable -> HidReadOutcome.RAW_METADATA_UNAVAILABLE
+                hidClassInfo == null -> HidReadOutcome.HID_CLASS_DESCRIPTOR_NOT_FOUND
+                else -> HidReadOutcome.INTERFACE_CLAIM_FAILED
+            }
             return HidInterfaceInspection(
                 interfaceId = usbInterface.id,
+                alternateSetting = usbInterface.alternateSetting,
+                hidClassInfo = hidClassInfo,
+                expectedReportLength = expectedLength,
+                outcome = outcome,
                 claimedTemporarily = false,
+                metadataNotes = metadataNotes,
                 result = HidInspectionResult.Error(
-                    "Direct GET_DESCRIPTOR returned $directRead and claimInterface(force=false) failed " +
-                        "(interface ${usbInterface.id} may be bound to the Android kernel HID driver)."
+                    "Direct GET_DESCRIPTOR(0x22, len=$requestLength) returned $directRead and claimInterface(force=false) returned false " +
+                        "(interface #${usbInterface.id} may be in use by another driver or subsystem)."
                 )
             )
         }
@@ -155,23 +253,53 @@ object HidDescriptorReader {
             val claimedRead = controlGetReportDescriptor(connection, usbInterface.id, buffer)
             if (claimedRead > 0) {
                 val raw = buffer.copyOf(claimedRead)
+                metadataNotes.addAll(evaluateReportReadLength(raw.size, expectedLength))
                 HidInterfaceInspection(
                     interfaceId = usbInterface.id,
+                    alternateSetting = usbInterface.alternateSetting,
+                    hidClassInfo = hidClassInfo,
+                    expectedReportLength = expectedLength,
+                    outcome = HidReadOutcome.REPORT_DESCRIPTOR_READ_SUCCESS,
                     claimedTemporarily = true,
+                    metadataNotes = metadataNotes,
                     result = HidInspectionResult.Success(parseReportDescriptor(raw))
                 )
             } else {
                 HidInterfaceInspection(
                     interfaceId = usbInterface.id,
+                    alternateSetting = usbInterface.alternateSetting,
+                    hidClassInfo = hidClassInfo,
+                    expectedReportLength = expectedLength,
+                    outcome = HidReadOutcome.REPORT_DESCRIPTOR_TRANSFER_FAILED,
                     claimedTemporarily = true,
+                    metadataNotes = metadataNotes,
                     result = HidInspectionResult.Error(
-                        "GET_DESCRIPTOR(0x22) failed on interface ${usbInterface.id} with status $claimedRead."
+                        "GET_DESCRIPTOR(0x22, len=$requestLength) failed on interface #${usbInterface.id} with status $claimedRead."
                     )
                 )
             }
         } finally {
             connection.releaseInterface(usbInterface)
         }
+    }
+
+    internal fun validateExpectedReportLength(expectedLength: Int): String? {
+        return if (expectedLength <= 0 || expectedLength > MAX_DESCRIPTOR_SIZE) {
+            "Invalid wDescriptorLength=$expectedLength in HID descriptor (must be 1..$MAX_DESCRIPTOR_SIZE bytes)."
+        } else {
+            null
+        }
+    }
+
+    internal fun evaluateReportReadLength(actualBytes: Int, expectedLength: Int?): List<String> {
+        if (expectedLength == null || actualBytes == expectedLength) return emptyList()
+        return listOf(
+            if (actualBytes < expectedLength) {
+                "Short Report Descriptor read: received $actualBytes bytes, expected $expectedLength bytes from wDescriptorLength."
+            } else {
+                "Report Descriptor read length mismatch: received $actualBytes bytes, expected $expectedLength bytes from wDescriptorLength."
+            }
+        )
     }
 
     private fun controlGetReportDescriptor(

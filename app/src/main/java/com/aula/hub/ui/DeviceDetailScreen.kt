@@ -136,7 +136,7 @@ fun DeviceDetailScreen(
             items(device.interfaces, key = { "${it.id}_${it.alternateSetting}" }) { intf ->
                 InterfaceCard(
                     intf = intf,
-                    hidInspection = device.hidInspections[intf.id]
+                    hidInspection = device.hidInspections[intf.key]
                 )
             }
         }
@@ -155,7 +155,11 @@ private fun InterfaceCard(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold
             )
+            DetailRow("Interface Number / Alt", "#${intf.id} / ${intf.alternateSetting}")
             DetailRow("Subclass / Protocol", "${intf.interfaceSubclass} / ${intf.interfaceProtocol}")
+            intf.hidClassificationLabel?.let { classification ->
+                DetailRow("HID Classification", classification)
+            }
             DetailRow("Endpoint Count", "${intf.endpoints.size}")
 
             if (intf.endpoints.isNotEmpty()) {
@@ -190,10 +194,33 @@ private fun InterfaceCard(
 @Composable
 private fun HidInspectionSection(inspection: HidInterfaceInspection) {
     Text(
-        text = "HID Report Descriptor (claimedTemporarily=${inspection.claimedTemporarily})",
+        text = "HID Class & Report Descriptor",
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.SemiBold
     )
+    Spacer(modifier = Modifier.height(4.dp))
+    DetailRow("Read Status", inspection.outcome.label)
+    DetailRow(
+        "HID Version (bcdHID)",
+        inspection.hidClassInfo?.bcdHidFormatted ?: "Unavailable"
+    )
+    DetailRow(
+        "Expected Descriptor Length",
+        inspection.expectedReportLength?.let { "$it bytes" } ?: "Unavailable"
+    )
+    DetailRow("Claimed Temporarily", "${inspection.claimedTemporarily}")
+
+    if (inspection.metadataNotes.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(4.dp))
+        inspection.metadataNotes.forEach { note ->
+            Text(
+                text = "Note: $note",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+
     Spacer(modifier = Modifier.height(6.dp))
 
     when (val res = inspection.result) {
@@ -212,10 +239,7 @@ private fun HidInspectionSection(inspection: HidInterfaceInspection) {
         }
         is HidInspectionResult.Success -> {
             val desc = res.descriptor
-            Text(
-                text = "Descriptor Size: ${desc.rawBytes.size} bytes",
-                style = MaterialTheme.typography.bodySmall
-            )
+            DetailRow("Actual Bytes Received", "${desc.rawBytes.size} bytes")
             if (desc.warnings.isNotEmpty()) {
                 desc.warnings.forEach { warn ->
                     Text(

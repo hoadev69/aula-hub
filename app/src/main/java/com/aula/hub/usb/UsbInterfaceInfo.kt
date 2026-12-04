@@ -3,6 +3,11 @@ package com.aula.hub.usb
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbInterface
 
+data class UsbInterfaceKey(
+    val interfaceNumber: Int,
+    val alternateSetting: Int
+)
+
 data class UsbInterfaceInfo(
     val id: Int,
     val alternateSetting: Int,
@@ -12,8 +17,23 @@ data class UsbInterfaceInfo(
     val interfaceProtocol: Int,
     val endpoints: List<UsbEndpointInfo>
 ) {
+    val key: UsbInterfaceKey
+        get() = UsbInterfaceKey(interfaceNumber = id, alternateSetting = alternateSetting)
+
     val isHid: Boolean
         get() = interfaceClass == UsbConstants.USB_CLASS_HID
+
+    val hidClassificationLabel: String?
+        get() = if (!isHid) {
+            null
+        } else {
+            when {
+                interfaceSubclass == 1 && interfaceProtocol == 1 -> "Boot Keyboard"
+                interfaceSubclass == 1 && interfaceProtocol == 2 -> "Boot Mouse"
+                interfaceSubclass == 1 -> "Boot HID (Protocol=$interfaceProtocol)"
+                else -> "Non-Boot HID"
+            }
+        }
 
     val classLabel: String
         get() = when (interfaceClass) {

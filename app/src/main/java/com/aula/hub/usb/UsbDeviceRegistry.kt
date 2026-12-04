@@ -28,7 +28,7 @@ class UsbDeviceRegistry {
         }
     }
 
-    fun updateDeviceInspections(deviceName: String, inspections: Map<Int, HidInterfaceInspection>) {
+    fun updateDeviceInspections(deviceName: String, inspections: Map<UsbInterfaceKey, HidInterfaceInspection>) {
         _devices.update { current ->
             current.map { device ->
                 if (device.deviceName == deviceName) {

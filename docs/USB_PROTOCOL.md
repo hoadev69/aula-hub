@@ -87,6 +87,6 @@ A compliant HID Report Descriptor parser must process items sequentially per **H
 
 ## 6. Device-Specific Protocol Records
 
-*To be populated during Phase 2 physical hardware testing:*
-- **AULA S75 Pro (Keyboard):** `[UNKNOWN — Pending Phase 2]`
-- **AULA V9 Pro+ (Mouse):** `[UNKNOWN — Pending Phase 2]`
+Captured Phase 2 hardware profiles (read-only inspection; no Output Reports sent):
+- **AULA S75 Pro (2.4GHz Dongle):** See [AULA-S75-PRO-2.4G-DONGLE.md](devices/AULA-S75-PRO-2.4G-DONGLE.md) (`Interface #3` captured: `Usage Page 0xFF60`, `Usage 0x0061`, 32-byte Interrupt IN/OUT; VID/PID and interfaces `#0, #1, #2, #4` still unknown).
+- **AULA V9 Pro+ (USB):** See [AULA-V9-PRO-PLUS-USB.md](devices/AULA-V9-PRO-PLUS-USB.md) (`VID 0x320F`, `PID 0x22BA`, 3 interfaces `#0, #1, #2`; all descriptor reads returned `-1` under `force=false`).
