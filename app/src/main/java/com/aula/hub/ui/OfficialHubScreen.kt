@@ -144,6 +144,8 @@ fun OfficialHubScreen(
 
     var desktopModeEnabled by remember { mutableStateOf(true) }
     var showDiagnostics by remember { mutableStateOf(false) }
+    var showClearCacheConfirm by remember { mutableStateOf(false) }
+    var lastHttpErrorSummary by remember { mutableStateOf<String?>(null) }
     var defaultUserAgent by remember { mutableStateOf("") }
     var diagnosticsInfo by remember { mutableStateOf(WebViewDiagnosticsInfo()) }
 
@@ -382,6 +384,20 @@ fun OfficialHubScreen(
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace
                         )
+                        lastHttpErrorSummary?.let { httpErr ->
+                            Text(
+                                text = "Last HTTP error: $httpErr",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = { showClearCacheConfirm = true }
+                        ) {
+                            Text("Clear Cache & Reload")
+                        }
                     }
                 }
             }
@@ -540,8 +556,18 @@ fun OfficialHubScreen(
                                         errorResponse: WebResourceResponse?
                                     ) {
                                         val status = errorResponse?.statusCode
-                                        Log.e(TAG, "onReceivedHttpError (${request?.url}, main=${request?.isForMainFrame}): HTTP $status")
-                                        if (request?.isForMainFrame == true) {
+                                        val isMain = request?.isForMainFrame == true
+                                        val safeUrl = request?.url?.let { u ->
+                                            "${u.scheme ?: ""}://${u.host ?: ""}${u.path ?: ""}"
+                                        } ?: "unknown"
+                                        val timestampMs = System.currentTimeMillis()
+                                        Log.e(
+                                            TAG,
+                                            "onReceivedHttpError (url=$safeUrl, main=$isMain, status=$status, atMs=$timestampMs)"
+                                        )
+                                        lastHttpErrorSummary =
+                                            "HTTP ${status ?: "?"} (${if (isMain) "main" else "subresource"}) $safeUrl @ $timestampMs"
+                                        if (isMain) {
                                             isLoading = false
                                             pageErrorTitle = "Main-Frame HTTP Error"
                                             pageError = "HTTP $status ${errorResponse?.reasonPhrase ?: ""}".trim()
@@ -660,6 +686,52 @@ fun OfficialHubScreen(
                         pickerCallback = null
                     }
                 ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showClearCacheConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearCacheConfirm = false },
+            title = { Text("Clear Cache & Reload") },
+            text = {
+                Text(
+                    "Thao tác này chỉ xóa bộ nhớ đệm HTTP (HTTP cache) của WebView và tải lại " +
+                        "$OFFICIAL_HUB_URL. Cookies, LocalStorage, IndexedDB, dữ liệu đăng nhập " +
+                        "và kết nối Root HIDRAW được giữ nguyên."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearCacheConfirm = false
+                        pageErrorTitle = null
+                        pageError = null
+                        lastConsoleError = null
+                        lastHttpErrorSummary = null
+                        baselineScale = null
+                        currentScale = null
+                        appliedZoomForLoad = false
+                        Log.i(TAG, "Clearing WebView HTTP cache only and reloading $OFFICIAL_HUB_URL")
+                        if (rendererDead) {
+                            rendererDead = false
+                            webViewGeneration++
+                        } else {
+                            webViewRef?.let { wv ->
+                                // Clears only WebView HTTP/resource cache; preserves cookies and WebStorage.
+                                wv.clearCache(true)
+                                wv.loadUrl(OFFICIAL_HUB_URL)
+                            }
+                        }
+                    }
+                ) {
+                    Text("Clear & Reload")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearCacheConfirm = false }) {
                     Text("Cancel")
                 }
             }
