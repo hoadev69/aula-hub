@@ -19,6 +19,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.aula.hub.core.AppScreen
 import com.aula.hub.hidraw.HidInputReportEvent
+import com.aula.hub.hidraw.RootDiagnostics
 import com.aula.hub.hidraw.RootHidService
 import com.aula.hub.ui.HidrawDeviceDetailScreen
 import com.aula.hub.ui.HidrawInspectorScreen
@@ -57,6 +58,8 @@ private fun AulaHubApp(rootHidService: RootHidService) {
     var currentScreen by remember { mutableStateOf<AppScreen>(AppScreen.Home) }
     var recentInputReports by remember { mutableStateOf<List<HidInputReportEvent>>(emptyList()) }
     var lastFeatureResult by remember { mutableStateOf<String?>(null) }
+    var rootDiagnosticsText by remember { mutableStateOf<String?>(null) }
+    var isRunningDiagnostics by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
@@ -76,7 +79,20 @@ private fun AulaHubApp(rootHidService: RootHidService) {
                 devices = devices,
                 rootState = rootState,
                 statusMessage = statusMessage,
+                rootDiagnosticsReport = rootDiagnosticsText,
+                isRunningDiagnostics = isRunningDiagnostics,
                 onRefresh = { scope.launch { rootHidService.enumerateDevices() } },
+                onRunRootDiagnostics = {
+                    scope.launch {
+                        isRunningDiagnostics = true
+                        try {
+                            val report = RootDiagnostics.runFullDiagnostics()
+                            rootDiagnosticsText = report.formatReport()
+                        } finally {
+                            isRunningDiagnostics = false
+                        }
+                    }
+                },
                 onOpenInspector = { currentScreen = AppScreen.HidrawInspector },
                 onOpenOfficialHub = { currentScreen = AppScreen.OfficialHub },
                 onSelectDevice = { deviceId ->

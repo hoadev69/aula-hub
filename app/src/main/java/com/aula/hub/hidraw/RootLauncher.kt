@@ -44,7 +44,7 @@ class RootLauncher(
     private val processStarter: RootProcessStarter = DefaultRootProcessStarter,
     private val pathEnvProvider: () -> String? = { System.getenv("PATH") }
 ) {
-    fun resolveSuExecutable(): String? {
+    fun candidatePaths(): List<String> {
         val candidates = linkedSetOf<String>()
         candidates.addAll(STANDARD_SU_PATHS)
 
@@ -57,9 +57,11 @@ class RootLauncher(
                     candidates.add("${dir.trimEnd('/')}/su")
                 }
         }
-
-        return candidates.firstOrNull { executableResolver.isExecutable(it) }
+        return candidates.toList()
     }
+
+    fun resolveSuExecutable(): String? =
+        candidatePaths().firstOrNull { executableResolver.isExecutable(it) }
 
     fun buildDaemonCommand(
         suPath: String,

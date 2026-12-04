@@ -30,6 +30,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.aula.hub.hidraw.HidrawDeviceInfo
@@ -41,7 +42,10 @@ fun HomeScreen(
     devices: List<HidrawDeviceInfo>,
     rootState: RootDaemonState,
     statusMessage: String?,
+    rootDiagnosticsReport: String? = null,
+    isRunningDiagnostics: Boolean = false,
     onRefresh: () -> Unit,
+    onRunRootDiagnostics: () -> Unit = {},
     onOpenInspector: () -> Unit,
     onOpenOfficialHub: () -> Unit,
     onSelectDevice: (String) -> Unit
@@ -139,6 +143,28 @@ fun HomeScreen(
                         Icon(Icons.Default.Language, contentDescription = null)
                         Spacer(modifier = Modifier.padding(4.dp))
                         Text("Official AULA Hub")
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onRunRootDiagnostics,
+                    enabled = !isRunningDiagnostics,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (isRunningDiagnostics) "Running Root Diagnostics..." else "Run Root Diagnostics")
+                }
+
+                if (!rootDiagnosticsReport.isNullOrBlank()) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        Text(
+                            text = rootDiagnosticsReport,
+                            modifier = Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
                     }
                 }
 

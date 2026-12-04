@@ -125,4 +125,29 @@ class RootLauncherTest {
         assertTrue(cmd[2].contains("/system/bin/app_process /system/bin com.aula.hub.hidraw.RootDaemonMain"))
         assertTrue(cmd[2].contains("'/data/app/lib/arm64/libhidraw_jni.so'"))
     }
+
+    @Test
+    fun `diagnostic report formats candidate probes and exec status`() {
+        val report = RootDiagnosticReport(
+            appUid = 10400,
+            appPid = 12345,
+            pathEnv = "/product/bin:/apex/com.android.runtime/bin",
+            candidateProbes = listOf(
+                SuCandidateProbe(
+                    path = "/system/bin/su",
+                    exists = false,
+                    isFile = false,
+                    canExecute = false,
+                    absolutePath = "/system/bin/su",
+                    canonicalPath = null,
+                    error = null
+                )
+            ),
+            execProbe = null
+        )
+        val formatted = report.formatReport()
+        assertTrue(formatted.contains("App UID=10400, PID=12345"))
+        assertTrue(formatted.contains("/system/bin/su: exists=false"))
+        assertTrue(formatted.contains("Skipped (no visible candidate)."))
+    }
 }
