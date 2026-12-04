@@ -63,6 +63,7 @@ enum class RootDaemonState {
     DISCONNECTED,
     STARTING,
     CONNECTED,
+    ROOT_BINARY_NOT_FOUND,
     ROOT_TIMEOUT,
     ROOT_DENIED,
     ERROR

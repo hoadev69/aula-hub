@@ -88,7 +88,8 @@ internal object HidrawReportCodec {
  */
 class RootHidService(
     private val context: Context,
-    val registry: HidrawDeviceRegistry = HidrawDeviceRegistry()
+    val registry: HidrawDeviceRegistry = HidrawDeviceRegistry(),
+    private val rootLauncher: RootLauncher = RootLauncher()
 ) : RootHidTransport {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -258,17 +259,21 @@ class RootHidService(
         if (current != null && current.isAlive) return@withLock
 
         registry.setRootState(RootDaemonState.STARTING)
-        val apkPath = HidrawReportCodec.shellSingleQuote(context.applicationInfo.sourceDir)
-        val libPath = HidrawReportCodec.shellSingleQuote(
-            File(context.applicationInfo.nativeLibraryDir, "libhidraw_jni.so").absolutePath
-        )
+        val apkPath = context.applicationInfo.sourceDir
+        val libPath = File(context.applicationInfo.nativeLibraryDir, "libhidraw_jni.so").absolutePath
 
-        val cmd = listOf(
-            "su",
-            "-c",
-            "CLASSPATH=$apkPath /system/bin/app_process /system/bin com.aula.hub.hidraw.RootDaemonMain $libPath"
-        )
-        val started = ProcessBuilder(cmd).redirectErrorStream(false).start()
+        val started = try {
+            rootLauncher.launchDaemonProcess(apkPath, libPath)
+        } catch (e: RootLaunchException) {
+            val state = when (e.code) {
+                RootErrorCode.ROOT_BINARY_NOT_FOUND -> RootDaemonState.ROOT_BINARY_NOT_FOUND
+                RootErrorCode.ROOT_PERMISSION_DENIED -> RootDaemonState.ROOT_DENIED
+                RootErrorCode.ROOT_START_TIMEOUT -> RootDaemonState.ROOT_TIMEOUT
+                RootErrorCode.ROOT_DAEMON_START_FAILED -> RootDaemonState.ERROR
+            }
+            registry.setRootState(state)
+            throw e
+        }
         process = started
 
         val stderrTail = StringBuilder()
@@ -335,24 +340,43 @@ class RootHidService(
             if (stillAlive) {
                 registry.setRootState(RootDaemonState.ROOT_TIMEOUT)
                 cleanupProcess("Root daemon startup timed out after ${STARTUP_PING_TIMEOUT_MS}ms (su prompt pending or slow daemon).")
-                throw IllegalStateException("Root daemon startup timed out waiting for su/PING.", t)
+                throw RootLaunchException(
+                    RootErrorCode.ROOT_START_TIMEOUT,
+                    "Root daemon startup timed out waiting for su/PING after ${STARTUP_PING_TIMEOUT_MS}ms.",
+                    t
+                )
             } else {
                 val exitCode = runCatching { started.exitValue() }.getOrNull()
-                registry.setRootState(RootDaemonState.ROOT_DENIED)
-                cleanupProcess("su exited with code $exitCode: $stderrTail")
-                throw IllegalStateException("Root access denied or su exited (code=$exitCode).", t)
+                val errText = stderrTail.toString().trim()
+                val code = RootLauncher.classifyEarlyExitError(exitCode, errText)
+                registry.setRootState(
+                    if (code == RootErrorCode.ROOT_PERMISSION_DENIED) RootDaemonState.ROOT_DENIED else RootDaemonState.ERROR
+                )
+                cleanupProcess("su exited with code $exitCode: $errText")
+                throw RootLaunchException(
+                    code,
+                    "Root process exited early (code=$exitCode${if (errText.isNotEmpty()) ": $errText" else ""}).",
+                    t
+                )
             }
         } catch (t: Throwable) {
             pending.remove(pingId)
-            val errText = stderrTail.toString()
-            val denied = !started.isAlive && (
-                errText.contains("denied", ignoreCase = true) ||
-                    errText.contains("permission", ignoreCase = true) ||
-                    runCatching { started.exitValue() }.getOrNull() != 0
-                )
-            registry.setRootState(if (denied) RootDaemonState.ROOT_DENIED else RootDaemonState.ERROR)
+            val errText = stderrTail.toString().trim()
+            val exitCode = if (!started.isAlive) runCatching { started.exitValue() }.getOrNull() else null
+            val code = if (!started.isAlive) {
+                RootLauncher.classifyEarlyExitError(exitCode, errText)
+            } else {
+                RootErrorCode.ROOT_DAEMON_START_FAILED
+            }
+            registry.setRootState(
+                if (code == RootErrorCode.ROOT_PERMISSION_DENIED) RootDaemonState.ROOT_DENIED else RootDaemonState.ERROR
+            )
             cleanupProcess("Root daemon startup failed: ${t.message}")
-            throw IllegalStateException("Root daemon failed: ${t.message}", t)
+            throw RootLaunchException(
+                code,
+                "Root daemon startup failed: ${t.message ?: errText}",
+                t
+            )
         }
     }
 

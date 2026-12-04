@@ -91,7 +91,10 @@ fun HomeScreen(
                     colors = CardDefaults.cardColors(
                         containerColor = when (rootState) {
                             RootDaemonState.CONNECTED -> MaterialTheme.colorScheme.secondaryContainer
-                            RootDaemonState.ROOT_DENIED, RootDaemonState.ROOT_TIMEOUT, RootDaemonState.ERROR -> MaterialTheme.colorScheme.errorContainer
+                            RootDaemonState.ROOT_BINARY_NOT_FOUND,
+                            RootDaemonState.ROOT_DENIED,
+                            RootDaemonState.ROOT_TIMEOUT,
+                            RootDaemonState.ERROR -> MaterialTheme.colorScheme.errorContainer
                             else -> MaterialTheme.colorScheme.surfaceVariant
                         }
                     )
