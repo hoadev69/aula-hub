@@ -45,13 +45,32 @@ internal object HidrawReportCodec {
                         .format(reportId)
                 )
             }
-            if (payloadSize < expectedBytes) {
+            if (type != HidReportType.OUTPUT && payloadSize < expectedBytes) {
                 throw IllegalArgumentException(
                     "Payload size ($payloadSize bytes) is shorter than declared $type report size ($expectedBytes bytes) for Report ID 0x%02X; exact-length payload required."
                         .format(reportId)
                 )
             }
         }
+    }
+
+    /**
+     * Builds the Linux hidraw write() frame for an Output report:
+     * `[reportId] + [originalPayload] + [0x00 padding to expectedBytes if shorter]`.
+     * Never mutates [data] and rejects oversized payloads or undeclared Report IDs.
+     */
+    fun buildOutgoingOutputFrame(
+        descriptor: HidParsedDescriptor?,
+        reportId: Int,
+        data: ByteArray
+    ): ByteArray {
+        validateOutgoingReport(descriptor, HidReportType.OUTPUT, reportId, data.size)
+        val expectedBytes = descriptor?.expectedReportBytes(HidReportType.OUTPUT, reportId)
+        val targetPayloadLen = if (expectedBytes != null && expectedBytes > 0) expectedBytes else data.size
+        val frameBytes = ByteArray(1 + targetPayloadLen)
+        frameBytes[0] = (reportId and 0xFF).toByte()
+        data.copyInto(frameBytes, destinationOffset = 1)
+        return frameBytes
     }
 
     fun unwrapFeatureReportPayload(
@@ -193,12 +212,7 @@ class RootHidService(
             runCatching {
                 val info = getDeviceInfo(deviceId).getOrThrow()
                 require(info.isOpened) { "Device ${info.nodePath} is not opened." }
-                HidrawReportCodec.validateOutgoingReport(info.parsedDescriptor, HidReportType.OUTPUT, reportId, data.size)
-
-                // Linux hidraw write() always expects reportId as byte 0 (0x00 if unnumbered).
-                val frameBytes = ByteArray(1 + data.size)
-                frameBytes[0] = (reportId and 0xFF).toByte()
-                data.copyInto(frameBytes, 1)
+                val frameBytes = HidrawReportCodec.buildOutgoingOutputFrame(info.parsedDescriptor, reportId, data)
 
                 val payload = RootDaemonProtocol.encodeStringAndBytes(info.nodePath, frameBytes)
                 val rsp = sendCommand(RootDaemonProtocol.CMD_SEND_OUTPUT, payload)
