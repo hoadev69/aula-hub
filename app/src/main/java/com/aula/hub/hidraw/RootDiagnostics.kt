@@ -125,7 +125,7 @@ object RootDiagnostics {
     }
 
     private fun probeSuId(suPath: String): SuExecProbeResult {
-        var proc: Process? = null
+        var proc: java.lang.Process? = null
         return try {
             proc = ProcessBuilder(listOf(suPath, "-c", "id"))
                 .redirectErrorStream(false)
