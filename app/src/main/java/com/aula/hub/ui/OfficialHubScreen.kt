@@ -64,7 +64,7 @@ import com.aula.hub.hidraw.RootHidTransport
 import kotlin.math.roundToInt
 
 internal object WebViewZoomCalculator {
-    const val DEFAULT_ZOOM_PERCENT = 100
+    const val DEFAULT_ZOOM_PERCENT = 70
     const val MIN_ZOOM_PERCENT = 50
     const val MAX_ZOOM_PERCENT = 200
     const val STEP_PERCENT = 10
@@ -121,6 +121,7 @@ fun OfficialHubScreen(
     var baselineScale by remember { mutableStateOf<Float?>(null) }
     var currentScale by remember { mutableStateOf<Float?>(null) }
     var isProgrammaticZoom by remember { mutableStateOf(false) }
+    var appliedZoomForLoad by remember { mutableStateOf(false) }
 
     var pageProgress by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(true) }
@@ -167,6 +168,24 @@ fun OfficialHubScreen(
         }
     }
 
+    fun applyTargetZoomAfterLoad(wv: WebView) {
+        if (appliedZoomForLoad) return
+        appliedZoomForLoad = true
+        if (zoomPercent == 100) return
+        val factor = WebViewZoomCalculator.computeScaleZoomFactor(
+            currentScale = currentScale,
+            baselineScale = baselineScale,
+            currentPercent = 100,
+            targetPercent = zoomPercent
+        )
+        isProgrammaticZoom = true
+        try {
+            wv.zoomBy(factor)
+        } finally {
+            wv.post { isProgrammaticZoom = false }
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -205,13 +224,19 @@ fun OfficialHubScreen(
                         onClick = { applyZoomPercent(WebViewZoomCalculator.DEFAULT_ZOOM_PERCENT) },
                         enabled = zoomPercent != WebViewZoomCalculator.DEFAULT_ZOOM_PERCENT
                     ) {
-                        Icon(Icons.Default.RestartAlt, contentDescription = "Reset zoom to 100%")
+                        Icon(
+                            Icons.Default.RestartAlt,
+                            contentDescription = "Reset zoom to ${WebViewZoomCalculator.DEFAULT_ZOOM_PERCENT}%"
+                        )
                     }
                     IconButton(
                         onClick = {
                             pageErrorTitle = null
                             pageError = null
                             lastConsoleError = null
+                            baselineScale = null
+                            currentScale = null
+                            appliedZoomForLoad = false
                             if (rendererDead) {
                                 rendererDead = false
                                 webViewGeneration++
@@ -266,6 +291,9 @@ fun OfficialHubScreen(
                                 pageErrorTitle = null
                                 pageError = null
                                 lastConsoleError = null
+                                baselineScale = null
+                                currentScale = null
+                                appliedZoomForLoad = false
                                 if (rendererDead) {
                                     rendererDead = false
                                     webViewGeneration++
@@ -339,6 +367,9 @@ fun OfficialHubScreen(
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         Log.d(TAG, "onPageFinished: $url")
                                         isLoading = false
+                                        if (view != null) {
+                                            applyTargetZoomAfterLoad(view)
+                                        }
                                     }
 
                                     override fun onReceivedError(
@@ -387,7 +418,7 @@ fun OfficialHubScreen(
                                         }
                                         currentScale = newScale
                                         val base = baselineScale
-                                        if (!isProgrammaticZoom && base != null && base > 0f && kotlin.math.abs(newScale - oldScale) > 0.001f) {
+                                        if (!isLoading && !isProgrammaticZoom && base != null && base > 0f && kotlin.math.abs(newScale - oldScale) > 0.001f) {
                                             zoomPercent = WebViewZoomCalculator.percentFromScale(newScale, base)
                                         }
                                     }
@@ -399,6 +430,9 @@ fun OfficialHubScreen(
                                         Log.e(TAG, "onRenderProcessGone: didCrash=${detail?.didCrash()}")
                                         isLoading = false
                                         rendererDead = true
+                                        baselineScale = null
+                                        currentScale = null
+                                        appliedZoomForLoad = false
                                         pageErrorTitle = "Renderer Crash"
                                         pageError = "WebView render process terminated (didCrash=${detail?.didCrash()}). Tap Retry to recreate."
                                         if (webViewRef === view) {
