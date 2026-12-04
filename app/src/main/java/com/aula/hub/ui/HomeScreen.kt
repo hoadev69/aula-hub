@@ -13,8 +13,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -32,13 +32,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.aula.hub.usb.UsbDeviceInfo
+import com.aula.hub.hidraw.HidrawDeviceInfo
+import com.aula.hub.hidraw.RootDaemonState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    devices: List<UsbDeviceInfo>,
-    usbHostSupported: Boolean,
+    devices: List<HidrawDeviceInfo>,
+    rootState: RootDaemonState,
     statusMessage: String?,
     onRefresh: () -> Unit,
     onOpenInspector: () -> Unit,
@@ -51,7 +52,7 @@ fun HomeScreen(
                 title = { Text("AULA Hub Android") },
                 actions = {
                     IconButton(onClick = onRefresh) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh USB devices")
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh HIDRAW nodes")
                     }
                 }
             )
@@ -72,14 +73,13 @@ fun HomeScreen(
                 ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
-                            text = "AULA Hub Android — Phase 1",
+                            text = "AULA Hub Android — Root HIDRAW",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Diagnostic foundation & USB/HID Inspector. " +
-                                "WebHID compatibility bridge is scheduled for Phase 3.",
+                            text = "Linux HIDRAW backend with native root ioctl support and WebHID compatibility bridge for hub.aulacn.com.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -89,26 +89,22 @@ fun HomeScreen(
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(
-                        containerColor = if (usbHostSupported) {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.errorContainer
+                        containerColor = when (rootState) {
+                            RootDaemonState.CONNECTED -> MaterialTheme.colorScheme.secondaryContainer
+                            RootDaemonState.ROOT_DENIED, RootDaemonState.ROOT_TIMEOUT, RootDaemonState.ERROR -> MaterialTheme.colorScheme.errorContainer
+                            else -> MaterialTheme.colorScheme.surfaceVariant
                         }
                     )
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
-                            text = "USB Host Status",
+                            text = "Root HIDRAW Status: $rootState",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = if (usbHostSupported) {
-                                "USB Host API active • ${devices.size} device(s) detected"
-                            } else {
-                                "Android USB Host API is not available on this device."
-                            },
+                            text = "${devices.size} HIDRAW node(s) discovered in /sys/class/hidraw",
                             style = MaterialTheme.typography.bodyMedium
                         )
                         if (!statusMessage.isNullOrBlank()) {
@@ -129,9 +125,9 @@ fun HomeScreen(
                         onClick = onOpenInspector,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Default.Usb, contentDescription = null)
+                        Icon(Icons.Default.Memory, contentDescription = null)
                         Spacer(modifier = Modifier.padding(4.dp))
-                        Text("USB Inspector")
+                        Text("HIDRAW Inspector")
                     }
                     OutlinedButton(
                         onClick = onOpenOfficialHub,
@@ -144,7 +140,7 @@ fun HomeScreen(
                 }
 
                 Text(
-                    text = "Connected USB Devices (${devices.size})",
+                    text = "Discovered HIDRAW Nodes (${devices.size})",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -152,7 +148,7 @@ fun HomeScreen(
                 if (devices.isEmpty()) {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "No USB devices detected. Connect an AULA device via USB-C OTG or 2.4GHz USB receiver and tap Refresh.",
+                            text = "No HIDRAW nodes listed yet. Connect an AULA device and tap Refresh to scan /sys/class/hidraw with root.",
                             modifier = Modifier.padding(16.dp),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -161,27 +157,27 @@ fun HomeScreen(
                 } else {
                     devices.forEach { device ->
                         ElevatedCard(
-                            onClick = { onSelectDevice(device.deviceName) },
+                            onClick = { onSelectDevice(device.deviceId) },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Text(
-                                    text = device.displayTitle,
+                                    text = device.matchedProfileLabel ?: device.displayTitle,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "VID ${device.vidHex} • PID ${device.pidHex} • ${device.interfaces.size} interface(s)",
+                                    text = "${device.nodePath} • VID ${device.vidHex} • PID ${device.pidHex} • IF #${device.interfaceNumber ?: "?"}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    text = if (device.hasPermission) "Permission: Granted" else "Permission: Required",
+                                    text = if (device.isOpened) "State: Opened" else "State: Closed (Dynamic node)",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (device.hasPermission) {
+                                    color = if (device.isOpened) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
-                                        MaterialTheme.colorScheme.error
+                                        MaterialTheme.colorScheme.onSurfaceVariant
                                     }
                                 )
                             }

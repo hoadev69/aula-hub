@@ -31,23 +31,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.aula.hub.usb.UsbDeviceInfo
+import com.aula.hub.hidraw.HidrawDeviceInfo
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun UsbInspectorScreen(
-    devices: List<UsbDeviceInfo>,
-    usbHostSupported: Boolean,
+fun HidrawInspectorScreen(
+    devices: List<HidrawDeviceInfo>,
     statusMessage: String?,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
-    onRequestPermission: (String) -> Unit,
     onSelectDevice: (String) -> Unit
 ) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("USB Inspector") },
+                title = { Text("Root HIDRAW Inspector") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -69,21 +67,6 @@ fun UsbInspectorScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (!usbHostSupported) {
-                item {
-                    Card(
-                        modifier = Modifier.widthIn(max = 840.dp).fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
-                    ) {
-                        Text(
-                            text = "Error: UsbManager is unavailable on this Android device.",
-                            modifier = Modifier.padding(16.dp),
-                            color = MaterialTheme.colorScheme.onErrorContainer
-                        )
-                    }
-                }
-            }
-
             if (!statusMessage.isNullOrBlank()) {
                 item {
                     Card(
@@ -104,46 +87,46 @@ fun UsbInspectorScreen(
                     Card(modifier = Modifier.widthIn(max = 840.dp).fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                text = "No USB devices connected",
+                                text = "No HIDRAW nodes discovered",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Attach AULA S75 Pro or AULA V9 Pro+ via USB-C OTG and press Refresh.",
+                                text = "Tap Refresh to scan /sys/class/hidraw with root privileges.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                             Button(onClick = onRefresh) {
-                                Text("Refresh Devices")
+                                Text("Scan /sys/class/hidraw")
                             }
                         }
                     }
                 }
             } else {
-                items(devices, key = { it.deviceName }) { device ->
+                items(devices, key = { it.deviceId }) { device ->
                     ElevatedCard(
                         modifier = Modifier.widthIn(max = 840.dp).fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                text = device.displayTitle,
+                                text = device.matchedProfileLabel ?: device.displayTitle,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "VID: ${device.vidHex}  |  PID: ${device.pidHex}",
+                                text = "Node: ${device.nodePath}  |  VID: ${device.vidHex}  |  PID: ${device.pidHex}",
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             Text(
-                                text = "Manufacturer: ${device.manufacturerName ?: "N/A"}",
+                                text = "Interface: #${device.interfaceNumber ?: "?"}  •  Bus: ${device.busTypeLabel}  •  Name: ${device.hidName}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "Class: ${device.classLabel}  •  Subclass: ${device.deviceSubclass}  •  Interfaces: ${device.interfaces.size}",
+                                text = "Phys: ${device.hidPhys.ifBlank { "N/A" }}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -152,13 +135,8 @@ fun UsbInspectorScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                if (!device.hasPermission) {
-                                    Button(onClick = { onRequestPermission(device.deviceName) }) {
-                                        Text("Request Permission")
-                                    }
-                                }
-                                OutlinedButton(onClick = { onSelectDevice(device.deviceName) }) {
-                                    Text("Inspect Details")
+                                OutlinedButton(onClick = { onSelectDevice(device.deviceId) }) {
+                                    Text("Inspect & Test HIDRAW")
                                 }
                             }
                         }
