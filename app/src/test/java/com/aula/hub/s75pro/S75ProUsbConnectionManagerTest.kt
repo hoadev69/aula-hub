@@ -9,6 +9,7 @@ import com.aula.hub.hidraw.HidReportSummary
 import com.aula.hub.hidraw.HidReportType
 import com.aula.hub.hidraw.HidrawDeviceInfo
 import com.aula.hub.hidraw.RootHidTransport
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -322,7 +323,7 @@ class S75ProUsbConnectionManagerTest {
 
         // Resume A so A exits Feature(0), closes its own handle, and releases the cleanup gate.
         featureGateA.complete(Unit)
-        attemptA.await()
+        assertTrue(runCatching { attemptA.await() }.exceptionOrNull() is CancellationException)
         val resB = jobB.await()
 
         // Verify exact operation order: A opens -> A gets feature -> A closes -> B opens -> B gets feature!
@@ -376,7 +377,7 @@ class S75ProUsbConnectionManagerTest {
 
         val attemptB = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
         featureGateA.complete(Unit)
-        attemptA.await()
+        assertTrue(runCatching { attemptA.await() }.exceptionOrNull() is CancellationException)
         val resB = attemptB.await()
 
         // Even though A's close() threw, gate was released and B completed without hanging.
@@ -416,8 +417,8 @@ class S75ProUsbConnectionManagerTest {
         attemptB.cancel()
         featureGateA.complete(Unit)
 
-        attemptA.await()
-        runCatching { attemptB.await() }
+        assertTrue(runCatching { attemptA.await() }.exceptionOrNull() is CancellationException)
+        assertTrue(runCatching { attemptB.await() }.exceptionOrNull() is CancellationException)
 
         // A subsequent attempt C must not be blocked by B's gate and must connect cleanly
         val resC = manager.connect(listOf(usbConfig))
@@ -489,8 +490,8 @@ class S75ProUsbConnectionManagerTest {
 
         // Now let A finish CLOSE
         closeGateA.complete(Unit)
-        attemptA.await()
-        runCatching { attemptB.await() }
+        assertTrue(runCatching { attemptA.await() }.exceptionOrNull() is CancellationException)
+        assertTrue(runCatching { attemptB.await() }.exceptionOrNull() is CancellationException)
         val resC = attemptC.await()
 
         // C must have opened only AFTER A's CLOSE completed, and C's handle remains open
@@ -569,9 +570,9 @@ class S75ProUsbConnectionManagerTest {
         assertEquals(1, transport.openedIds.size)
 
         closeGateA.complete(Unit)
-        attemptA.await()
-        runCatching { attemptB.await() }
-        runCatching { attemptC.await() }
+        assertTrue(runCatching { attemptA.await() }.exceptionOrNull() is CancellationException)
+        assertTrue(runCatching { attemptB.await() }.exceptionOrNull() is CancellationException)
+        assertTrue(runCatching { attemptC.await() }.exceptionOrNull() is CancellationException)
         val resD = attemptD.await()
 
         assertEquals(S75ProUsbConnectionStatus.CONNECTED, resD.status)
@@ -648,8 +649,8 @@ class S75ProUsbConnectionManagerTest {
 
         // Let A finish CLOSE; B's stale finally completes, then C proceeds and is held inside OPEN.
         closeGateA.complete(Unit)
-        attemptA.await()
-        runCatching { attemptB.await() }
+        assertTrue(runCatching { attemptA.await() }.exceptionOrNull() is CancellationException)
+        assertTrue(runCatching { attemptB.await() }.exceptionOrNull() is CancellationException)
         openEnteredC.await()
 
         // B's finally has fully completed. It must not have cleared C's in-flight state:
@@ -686,13 +687,49 @@ class S75ProUsbConnectionManagerTest {
 
         manager.disconnect(listOf(usbConfig))
         openGate.complete(Unit)
-        attempt.await()
+        assertTrue(runCatching { attempt.await() }.exceptionOrNull() is CancellationException)
 
         assertEquals(S75ProUsbConnectionStatus.DISCOVERED, manager.state.value.status)
         assertNull(manager.state.value.ownedDeviceId)
         assertEquals(1, transport.openedIds.size)
         assertEquals(1, transport.closedIds.size)
         assertTrue(transport.featureRequestedIds.isEmpty())
+        assertTrue(!transport.isHandleOpen("dev-cfg"))
+    }
+
+    @Test
+    fun `direct cancellation while open is pending closes opened handle once without publishing CONNECTED`() = runBlocking {
+        val usbConfig = s75Interface("dev-cfg", "hidraw12", 3, 0xFF13, 0x0001, featureBytes = 64)
+        val openEntered = CompletableDeferred<Unit>()
+        val openGate = CompletableDeferred<Unit>()
+        val transport = FakeUsbTransport(listOf(usbConfig)).apply {
+            onOpenEntered = {
+                openEntered.complete(Unit)
+                openGate.await()
+            }
+        }
+        val manager = S75ProUsbConnectionManager(transport) { _, _ -> }
+
+        val attempt = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        openEntered.await()
+
+        // Cancel coroutine directly (without calling disconnect) while open() is still pending
+        attempt.cancel()
+        openGate.complete(Unit)
+        assertTrue(runCatching { attempt.await() }.exceptionOrNull() is CancellationException)
+
+        // Open succeeded after cancellation, so ownership must have been recorded and closed once.
+        assertEquals(1, transport.openedIds.size)
+        assertEquals(1, transport.closedIds.size)
+        assertTrue(transport.featureRequestedIds.isEmpty())
+        assertTrue(!transport.isHandleOpen("dev-cfg"))
+        assertNull(manager.state.value.ownedDeviceId)
+        assertTrue(manager.state.value.status != S75ProUsbConnectionStatus.CONNECTED)
+
+        // Subsequent connect must succeed cleanly.
+        val nextRes = manager.connect(listOf(usbConfig))
+        assertEquals(S75ProUsbConnectionStatus.CONNECTED, nextRes.status)
+        assertTrue(transport.isHandleOpen("dev-cfg"))
     }
 
     @Test

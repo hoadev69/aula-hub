@@ -8,6 +8,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -260,13 +261,15 @@ class S75ProUsbConnectionManager(
             }
         }
 
+        // An attempt is live only while it owns the latest generation AND its caller job is active,
+        // so a directly-cancelled attempt can never publish CONNECTED or ownership.
         fun isCurrentGeneration(): Boolean = synchronized(stateLock) {
             activeGeneration == myGeneration
-        }
+        } && callerJob?.isActive != false
 
         fun publishIfCurrent(next: S75ProUsbConnectionUiState, keepOwned: Boolean = false): S75ProUsbConnectionUiState? {
             return synchronized(stateLock) {
-                if (activeGeneration != myGeneration) {
+                if (activeGeneration != myGeneration || callerJob?.isActive == false) {
                     null
                 } else {
                     activeInFlight = false
@@ -347,7 +350,16 @@ class S75ProUsbConnectionManager(
             }
 
             if (!target.isOpened) {
-                val openRes = transport.open(target.deviceId)
+                // Narrow non-cancellable section (bounded by RootHidService's 5s IPC timeout):
+                // RootHidService.open() sends CMD_OPEN, and the daemon executes it even if the caller is
+                // cancelled mid-flight; cancellation would also discard the Result, leaving a daemon fd
+                // and registry isOpened=true that no one owns or closes. Ownership is therefore
+                // registered atomically inside the same section, before any cancellation point.
+                val openRes = withContext(NonCancellable) {
+                    transport.open(target.deviceId).also { res ->
+                        if (res.isSuccess) openedByAttempt.set(true)
+                    }
+                }
                 if (openRes.isFailure) {
                     val err = openRes.exceptionOrNull()?.message ?: "Failed to open ${target.nodePath}"
                     log("E", "HIDRAW open failed (gen=$myGeneration) for deviceId=${target.deviceId}: $err")
@@ -361,8 +373,11 @@ class S75ProUsbConnectionManager(
                     )
                     return published ?: _state.value
                 }
-                openedByAttempt.set(true)
             }
+
+            // If the caller was cancelled during open, surface it now so the catch block closes
+            // the handle this attempt just opened (exactly once) and rethrows.
+            coroutineContext.ensureActive()
 
             if (!isCurrentGeneration()) {
                 log("I", "Attempt gen=$myGeneration invalidated after open(); closing own handle.")
