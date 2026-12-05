@@ -388,6 +388,7 @@ class S75ProUsbConnectionManagerTest {
         val usbConfig = s75Interface("dev-cfg", "hidraw12", 3, 0xFF13, 0x0001, featureBytes = 64)
         val featureEnteredA = CompletableDeferred<Unit>()
         val featureGateA = CompletableDeferred<Unit>()
+        val bWaitingOnGate = CompletableDeferred<Unit>()
         var featureCalls = 0
         val transport = FakeUsbTransport(listOf(usbConfig)).apply {
             onFeatureEntered = {
@@ -398,20 +399,25 @@ class S75ProUsbConnectionManagerTest {
                 }
             }
         }
-        val manager = S75ProUsbConnectionManager(transport) { _, _ -> }
+        val manager = S75ProUsbConnectionManager(transport) { _, msg ->
+            if (msg.contains("waiting for prior attempt cleanup")) {
+                bWaitingOnGate.complete(Unit)
+            }
+        }
 
         val attemptA = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
         featureEnteredA.await()
         manager.disconnect(listOf(usbConfig))
 
         val attemptB = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
-        // Cancel B while B is waiting on A's cleanup gate
-        attemptB.cancel()
-        runCatching { attemptB.await() }
+        bWaitingOnGate.await()
 
-        // Release A
+        // Cancel B while B is waiting on A's cleanup gate, then release A before awaiting B
+        attemptB.cancel()
         featureGateA.complete(Unit)
+
         attemptA.await()
+        runCatching { attemptB.await() }
 
         // A subsequent attempt C must not be blocked by B's gate and must connect cleanly
         val resC = manager.connect(listOf(usbConfig))
