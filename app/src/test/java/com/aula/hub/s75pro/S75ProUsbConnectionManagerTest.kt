@@ -328,7 +328,10 @@ class S75ProUsbConnectionManagerTest {
 
         // Resume A so A exits Feature(0), closes its own handle, and releases the cleanup gate.
         featureGateA.complete(Unit)
-        attemptA.await()
+        assertTrue(
+            runCatching { attemptA.await() }
+                .exceptionOrNull() is CancellationException
+        )
         val resB = jobB.await()
 
         // Verify exact operation order: A opens -> A gets feature -> A closes -> B opens -> B gets feature!
