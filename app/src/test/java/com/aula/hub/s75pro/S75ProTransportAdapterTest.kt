@@ -103,7 +103,8 @@ class S75ProTransportAdapterTest {
     }
 
     @Test
-    fun `USB Feature transport uses receiveFeatureReport and 24G transport uses sendReport plus inputReports`() = runBlocking {
+    fun `USB Feature transport uses receiveFeatureReport and 24G transport uses sendReport plus inputReports`() {
+        runBlocking {
         val usbDevice = dev(
             "hidraw12", 0x0C45, 0x800A, 3,
             "0613ff0901a101150026ff007508954009028102090391020a00ffb102c0",
@@ -163,6 +164,7 @@ class S75ProTransportAdapterTest {
 
         assertThrows(IllegalArgumentException::class.java) {
             runBlocking { usbAdapter.sendFeatureReport(0, ByteArray(32)) }
+        }
         }
     }
 }
