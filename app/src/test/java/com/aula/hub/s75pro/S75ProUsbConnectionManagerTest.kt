@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -300,11 +299,13 @@ class S75ProUsbConnectionManagerTest {
         )
         val filter = WebHidFilter(vendorId = 0x320F, productId = 0x22BA, usagePage = 0xFF1C, usage = 0x0092)
         assertTrue(filter.matches(v9Device))
-        val json = WebHidBridge.deviceToJson(v9Device)
-        assertEquals(0x320F, json.getInt("vendorId"))
-        assertEquals(0x22BA, json.getInt("productId"))
-        assertEquals("AULA V9 Pro+", json.getString("productName"))
-        assertNotNull(json.getJSONArray("collections"))
+        assertEquals(0x320F, v9Device.vendorId)
+        assertEquals(0x22BA, v9Device.productId)
+        assertEquals("AULA V9 Pro+", WebHidBridge.resolveWebHidProductName(v9Device))
+        val collections = v9Device.parsedDescriptor?.collections.orEmpty()
+        assertEquals(1, collections.size)
+        assertEquals(0xFF1C, collections.single().usagePage)
+        assertEquals(0x0092, collections.single().usage)
     }
 
     private fun s75Interface(
