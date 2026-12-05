@@ -22,6 +22,7 @@ import com.aula.hub.core.AppScreen
 import com.aula.hub.hidraw.HidInputReportEvent
 import com.aula.hub.hidraw.RootDiagnostics
 import com.aula.hub.hidraw.RootHidService
+import com.aula.hub.s75pro.S75ProUsbConnectionManager
 import com.aula.hub.ui.HidrawDeviceDetailScreen
 import com.aula.hub.ui.HidrawInspectorScreen
 import com.aula.hub.ui.HomeScreen
@@ -63,6 +64,8 @@ private fun AulaHubApp(
     val rootState by rootHidService.registry.rootState.collectAsState()
     val statusMessage by rootHidService.registry.statusMessage.collectAsState()
     val profileRegistry = remember { AppDependencies.profileRegistry }
+    val s75UsbManager = remember(rootHidService) { S75ProUsbConnectionManager(rootHidService) }
+    val s75UsbState by s75UsbManager.state.collectAsState()
     var currentScreen by remember { mutableStateOf<AppScreen>(AppScreen.Home) }
     var recentInputReports by remember { mutableStateOf<List<HidInputReportEvent>>(emptyList()) }
     var lastFeatureResult by remember { mutableStateOf<String?>(null) }
@@ -72,6 +75,10 @@ private fun AulaHubApp(
 
     LaunchedEffect(Unit) {
         rootHidService.enumerateDevices()
+    }
+
+    LaunchedEffect(devices) {
+        s75UsbManager.onDevicesUpdated(devices)
     }
 
     BackHandler(enabled = currentScreen != AppScreen.Home) {
@@ -90,6 +97,9 @@ private fun AulaHubApp(
                 rootDiagnosticsReport = rootDiagnosticsText,
                 isRunningDiagnostics = isRunningDiagnostics,
                 profileRegistry = profileRegistry,
+                s75UsbState = s75UsbState,
+                onConnectS75Usb = { scope.launch { s75UsbManager.connect(devices) } },
+                onDisconnectS75Usb = { scope.launch { s75UsbManager.disconnect(devices) } },
                 onRefresh = { scope.launch { rootHidService.enumerateDevices() } },
                 onRunRootDiagnostics = {
                     scope.launch {

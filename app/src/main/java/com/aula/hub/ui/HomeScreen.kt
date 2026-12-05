@@ -22,6 +22,7 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -37,6 +38,8 @@ import com.aula.hub.core.AppDependencies
 import com.aula.hub.hidraw.HidrawDeviceInfo
 import com.aula.hub.hidraw.RootDaemonState
 import com.aula.hub.profiles.DeviceProfileRegistry
+import com.aula.hub.s75pro.S75ProUsbConnectionStatus
+import com.aula.hub.s75pro.S75ProUsbConnectionUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -47,6 +50,9 @@ fun HomeScreen(
     rootDiagnosticsReport: String? = null,
     isRunningDiagnostics: Boolean = false,
     profileRegistry: DeviceProfileRegistry = AppDependencies.profileRegistry,
+    s75UsbState: S75ProUsbConnectionUiState = S75ProUsbConnectionUiState(),
+    onConnectS75Usb: () -> Unit = {},
+    onDisconnectS75Usb: () -> Unit = {},
     onRefresh: () -> Unit,
     onRunRootDiagnostics: () -> Unit = {},
     onOpenInspector: () -> Unit,
@@ -123,6 +129,84 @@ fun HomeScreen(
                                 text = statusMessage,
                                 style = MaterialTheme.typography.bodySmall
                             )
+                        }
+                    }
+                }
+
+                if (s75UsbState.status != S75ProUsbConnectionStatus.DISCONNECTED) {
+                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Native S75 Pro USB Connection",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Direct Root HIDRAW • Independent of Official Hub WebView",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "State: ${s75UsbState.status}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (s75UsbState.status == S75ProUsbConnectionStatus.OPENING ||
+                                s75UsbState.status == S75ProUsbConnectionStatus.READING_FEATURE
+                            ) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                            s75UsbState.selectedDevice?.let { dev ->
+                                Text(
+                                    text = "${dev.vidHex}:${dev.pidHex} • ${dev.nodePath} • IF #${dev.interfaceNumber ?: "?"}",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    text = "DeviceId: ${dev.deviceId}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (s75UsbState.ambiguousCandidates.isNotEmpty()) {
+                                Text(
+                                    text = "Ambiguous candidates: " +
+                                        s75UsbState.ambiguousCandidates.joinToString { "${it.nodePath} (IF #${it.interfaceNumber ?: "?"})" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            s75UsbState.decodedStatusSummary?.let { summary ->
+                                Text(
+                                    text = "Feature(0): $summary (${s75UsbState.actualResponseLength ?: 0}B)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                            s75UsbState.errorMessage?.let { err ->
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (s75UsbState.status == S75ProUsbConnectionStatus.CONNECTED) {
+                                    OutlinedButton(onClick = onDisconnectS75Usb) {
+                                        Text("Disconnect")
+                                    }
+                                } else if (s75UsbState.selectedDevice != null &&
+                                    (s75UsbState.status == S75ProUsbConnectionStatus.DISCOVERED ||
+                                        s75UsbState.status == S75ProUsbConnectionStatus.ERROR)
+                                ) {
+                                    Button(onClick = onConnectS75Usb) {
+                                        Text("Connect S75 Pro USB")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
