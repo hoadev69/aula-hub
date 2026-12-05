@@ -26,6 +26,9 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import com.aula.hub.s75pro.S75ProDeviceSelector
+import com.aula.hub.ui.OfficialHubPickerDecision
+import com.aula.hub.ui.OfficialHubPickerRouter
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -62,7 +65,8 @@ class WebHidBridge(
         candidates: List<HidrawDeviceInfo>,
         onResult: (List<HidrawDeviceInfo>) -> Unit
     ) -> Unit,
-    mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate
+    mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val autoAuthorize: Boolean = false
 ) {
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val authorizedIds = ConcurrentHashMap.newKeySet<String>()
@@ -96,6 +100,9 @@ class WebHidBridge(
         connectionJob?.cancel()
         connectionJob = scope.launch {
             transport.connectionEvents.collect { (device, connected) ->
+                if (autoAuthorize && connected && isAutoAuthorizable(device)) {
+                    authorizedIds.add(device.deviceId)
+                }
                 if (device.deviceId in authorizedIds) {
                     val eventName = if (connected) "connect" else "disconnect"
                     dispatchJsEvent(webView, eventName, deviceToJson(device))
@@ -163,8 +170,14 @@ class WebHidBridge(
         }
     }
 
+    private fun isAutoAuthorizable(device: HidrawDeviceInfo): Boolean =
+        !S75ProDeviceSelector.isUsbConfigCandidate(device)
+
     private suspend fun handleGetDevices(): JSONObject {
         val devices = transport.enumerateDevices().getOrThrow()
+        if (autoAuthorize) {
+            devices.filter(::isAutoAuthorizable).forEach { authorizedIds.add(it.deviceId) }
+        }
         val authorized = devices.filter { it.deviceId in authorizedIds }
         return JSONObject().put("devices", JSONArray(authorized.map(::deviceToJson)))
     }
@@ -180,6 +193,19 @@ class WebHidBridge(
         }
 
         logDiag(buildRequestDeviceDiagnosticLog(filtersJson, filters, allDevices, candidates))
+
+        if (autoAuthorize) {
+            val passThrough = candidates.filter {
+                OfficialHubPickerRouter.decide(it) is OfficialHubPickerDecision.PassThroughToWebHid
+            }
+            if (passThrough.isNotEmpty()) {
+                passThrough.forEach { authorizedIds.add(it.deviceId) }
+                return JSONObject().put("devices", JSONArray(passThrough.map(::deviceToJson)))
+            }
+            if (candidates.isEmpty()) {
+                return JSONObject().put("devices", JSONArray())
+            }
+        }
 
         val chosen = suspendCancellableCoroutine<List<HidrawDeviceInfo>> { cont ->
             onRequestDevicePicker(candidates) { selected ->
