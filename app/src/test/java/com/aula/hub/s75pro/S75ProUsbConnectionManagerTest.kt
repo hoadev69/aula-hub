@@ -249,7 +249,9 @@ class S75ProUsbConnectionManagerTest {
     fun `externally opened handle is never closed on disconnect or unplug`() = runBlocking {
         val externallyOpened = s75Interface("dev-ext", "hidraw12", 3, 0xFF13, 0x0001, featureBytes = 64)
             .copy(isOpened = true)
-        val transport = FakeUsbTransport(listOf(externallyOpened))
+        val transport = FakeUsbTransport(listOf(externallyOpened)).apply {
+            seedExternalOpen("dev-ext")
+        }
         val manager = S75ProUsbConnectionManager(transport) { _, _ -> }
 
         val res = manager.connect(listOf(externallyOpened))
@@ -266,6 +268,337 @@ class S75ProUsbConnectionManagerTest {
         manager.onDevicesUpdated(emptyList())
         assertTrue(transport.closedIds.isEmpty())
         assertEquals(S75ProUsbConnectionStatus.ERROR, manager.state.value.status)
+    }
+
+    @Test
+    fun `retry after unplug refuses stale deviceId and does not attempt open`() = runBlocking {
+        val usbConfig = s75Interface("s75-unplugged", "hidraw12", 3, 0xFF13, 0x0001, featureBytes = 64)
+        val transport = FakeUsbTransport(listOf(usbConfig))
+        val manager = S75ProUsbConnectionManager(transport) { _, _ -> }
+
+        manager.onDevicesUpdated(listOf(usbConfig))
+        assertEquals(S75ProUsbConnectionStatus.DISCOVERED, manager.state.value.status)
+
+        // Device unplugged from authoritative registry before Retry
+        val authoritativeDevices = emptyList<HidrawDeviceInfo>()
+        val retryRes = manager.connectDevice("s75-unplugged", authoritativeDevices)
+
+        assertEquals(S75ProUsbConnectionStatus.DISCONNECTED, retryRes.status)
+        assertNull(retryRes.selectedDevice)
+        assertNull(retryRes.ownedDeviceId)
+        assertTrue(transport.openedIds.isEmpty())
+        assertTrue(retryRes.errorMessage?.contains("reconnect", ignoreCase = true) == true)
+    }
+
+    @Test
+    fun `connect and disconnect race isolates stale attempt A from newer attempt B`() = runBlocking {
+        val usbConfig = s75Interface("dev-cfg", "hidraw12", 3, 0xFF13, 0x0001, featureBytes = 64)
+        val featureEnteredA = CompletableDeferred<Unit>()
+        val featureGateA = CompletableDeferred<Unit>()
+        var callCount = 0
+
+        val transport = FakeUsbTransport(listOf(usbConfig)).apply {
+            onFeatureEntered = {
+                callCount++
+                if (callCount == 1) {
+                    featureEnteredA.complete(Unit)
+                    featureGateA.await()
+                }
+            }
+        }
+        val manager = S75ProUsbConnectionManager(transport) { _, _ -> }
+
+        // Start attempt A and suspend inside Feature(0)
+        val attemptA = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        featureEnteredA.await()
+
+        // Disconnect invalidates A immediately without waiting for native I/O
+        manager.disconnect(listOf(usbConfig))
+        assertEquals(S75ProUsbConnectionStatus.DISCOVERED, manager.state.value.status)
+        assertTrue(transport.closedIds.isEmpty()) // A has not exited Feature(0) yet
+
+        // Start attempt B while A is still suspended in Feature(0); B must wait for A's cleanup.
+        val jobB = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+
+        // Resume A so A exits Feature(0), closes its own handle, and releases the cleanup gate.
+        featureGateA.complete(Unit)
+        attemptA.await()
+        val resB = jobB.await()
+
+        // Verify exact operation order: A opens -> A gets feature -> A closes -> B opens -> B gets feature!
+        assertEquals(
+            listOf(
+                "OPEN:dev-cfg",
+                "GET_FEATURE:dev-cfg",
+                "CLOSE:dev-cfg",
+                "OPEN:dev-cfg",
+                "GET_FEATURE:dev-cfg"
+            ),
+            transport.operationLog
+        )
+
+        // B must be CONNECTED with its own owned handle still open on the shared daemon.
+        assertEquals(S75ProUsbConnectionStatus.CONNECTED, resB.status)
+        assertEquals("dev-cfg", resB.ownedDeviceId)
+        assertTrue(transport.isHandleOpen("dev-cfg"))
+
+        // Disconnecting B closes B's handle once (total 2 closes for 2 opens)
+        manager.disconnect(listOf(usbConfig))
+        assertEquals(2, transport.closedIds.size)
+        assertTrue(!transport.isHandleOpen("dev-cfg"))
+
+        // Repeated disconnect does not close again
+        manager.disconnect(listOf(usbConfig))
+        assertEquals(2, transport.closedIds.size)
+    }
+
+    @Test
+    fun `cleanup failure on attempt A still releases gate so attempt B does not hang`() = runBlocking {
+        val usbConfig = s75Interface("dev-cfg", "hidraw12", 3, 0xFF13, 0x0001, featureBytes = 64)
+        val featureEnteredA = CompletableDeferred<Unit>()
+        val featureGateA = CompletableDeferred<Unit>()
+        var featureCalls = 0
+        val transport = FakeUsbTransport(listOf(usbConfig)).apply {
+            onFeatureEntered = {
+                featureCalls++
+                if (featureCalls == 1) {
+                    featureEnteredA.complete(Unit)
+                    featureGateA.await()
+                }
+            }
+            closeErrorOnce = IllegalStateException("close(/dev/hidraw12) failed: EIO (-5)")
+        }
+        val manager = S75ProUsbConnectionManager(transport) { _, _ -> }
+
+        val attemptA = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        featureEnteredA.await()
+        manager.disconnect(listOf(usbConfig))
+
+        val attemptB = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        featureGateA.complete(Unit)
+        attemptA.await()
+        val resB = attemptB.await()
+
+        // Even though A's close() threw, gate was released and B completed without hanging.
+        assertEquals(S75ProUsbConnectionStatus.CONNECTED, resB.status)
+    }
+
+    @Test
+    fun `cancelling attempt B while waiting for A cleanup releases B gate and allows attempt C`() = runBlocking {
+        val usbConfig = s75Interface("dev-cfg", "hidraw12", 3, 0xFF13, 0x0001, featureBytes = 64)
+        val featureEnteredA = CompletableDeferred<Unit>()
+        val featureGateA = CompletableDeferred<Unit>()
+        var featureCalls = 0
+        val transport = FakeUsbTransport(listOf(usbConfig)).apply {
+            onFeatureEntered = {
+                featureCalls++
+                if (featureCalls == 1) {
+                    featureEnteredA.complete(Unit)
+                    featureGateA.await()
+                }
+            }
+        }
+        val manager = S75ProUsbConnectionManager(transport) { _, _ -> }
+
+        val attemptA = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        featureEnteredA.await()
+        manager.disconnect(listOf(usbConfig))
+
+        val attemptB = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        // Cancel B while B is waiting on A's cleanup gate
+        attemptB.cancel()
+        runCatching { attemptB.await() }
+
+        // Release A
+        featureGateA.complete(Unit)
+        attemptA.await()
+
+        // A subsequent attempt C must not be blocked by B's gate and must connect cleanly
+        val resC = manager.connect(listOf(usbConfig))
+        assertEquals(S75ProUsbConnectionStatus.CONNECTED, resC.status)
+        assertTrue(transport.isHandleOpen("dev-cfg"))
+    }
+
+    @Test
+    fun `C must wait for A CLOSE to finish even when B is cancelled while waiting on A`() = runBlocking {
+        val usbConfig = s75Interface("dev-cfg", "hidraw12", 3, 0xFF13, 0x0001, featureBytes = 64)
+        val featureEnteredA = CompletableDeferred<Unit>()
+        val featureGateA = CompletableDeferred<Unit>()
+        val closeEnteredA = CompletableDeferred<Unit>()
+        val closeGateA = CompletableDeferred<Unit>()
+        val bWaitingOnGate = CompletableDeferred<Unit>()
+        val cWaitingOnGate = CompletableDeferred<Unit>()
+        var featureCalls = 0
+        var closeCalls = 0
+        var gateWaitSignals = 0
+
+        val transport = FakeUsbTransport(listOf(usbConfig)).apply {
+            onFeatureEntered = {
+                featureCalls++
+                if (featureCalls == 1) {
+                    featureEnteredA.complete(Unit)
+                    featureGateA.await()
+                }
+            }
+            onCloseEntered = {
+                closeCalls++
+                if (closeCalls == 1) {
+                    closeEnteredA.complete(Unit)
+                    closeGateA.await()
+                }
+            }
+        }
+        val manager = S75ProUsbConnectionManager(transport) { _, msg ->
+            if (msg.contains("waiting for prior attempt cleanup")) {
+                gateWaitSignals++
+                when (gateWaitSignals) {
+                    1 -> bWaitingOnGate.complete(Unit)
+                    2 -> cWaitingOnGate.complete(Unit)
+                }
+            }
+        }
+
+        // A starts and suspends in Feature(0)
+        val attemptA = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        featureEnteredA.await()
+
+        // Disconnect invalidates A; B starts and deterministically reaches priorCleanup.await()
+        manager.disconnect(listOf(usbConfig))
+        val attemptB = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        bWaitingOnGate.await()
+
+        // Release Feature(0) so A enters CLOSE and pauses on closeGateA
+        featureGateA.complete(Unit)
+        closeEnteredA.await()
+
+        // Cancel B strictly while B is awaiting cleanupA and A is held in CLOSE
+        attemptB.cancel()
+
+        // C starts while A is STILL inside CLOSE and deterministically reaches priorCleanup.await()
+        val attemptC = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        cWaitingOnGate.await()
+
+        // C must NOT have called OPEN while closeGateA is still held (only A's 1 OPEN exists)
+        assertEquals(1, transport.openedIds.size)
+
+        // Now let A finish CLOSE
+        closeGateA.complete(Unit)
+        attemptA.await()
+        runCatching { attemptB.await() }
+        val resC = attemptC.await()
+
+        // C must have opened only AFTER A's CLOSE completed, and C's handle remains open
+        assertEquals(S75ProUsbConnectionStatus.CONNECTED, resC.status)
+        assertTrue(transport.isHandleOpen("dev-cfg"))
+        assertEquals(
+            listOf(
+                "OPEN:dev-cfg",
+                "GET_FEATURE:dev-cfg",
+                "CLOSE:dev-cfg",
+                "OPEN:dev-cfg",
+                "GET_FEATURE:dev-cfg"
+            ),
+            transport.operationLog
+        )
+    }
+
+    @Test
+    fun `cancelling both B and C while A is in CLOSE still blocks D until A finishes CLOSE`() = runBlocking {
+        val usbConfig = s75Interface("dev-cfg", "hidraw12", 3, 0xFF13, 0x0001, featureBytes = 64)
+        val featureEnteredA = CompletableDeferred<Unit>()
+        val featureGateA = CompletableDeferred<Unit>()
+        val closeEnteredA = CompletableDeferred<Unit>()
+        val closeGateA = CompletableDeferred<Unit>()
+        val bWaitingOnGate = CompletableDeferred<Unit>()
+        val cWaitingOnGate = CompletableDeferred<Unit>()
+        val dWaitingOnGate = CompletableDeferred<Unit>()
+        var featureCalls = 0
+        var closeCalls = 0
+        var gateWaitSignals = 0
+
+        val transport = FakeUsbTransport(listOf(usbConfig)).apply {
+            onFeatureEntered = {
+                featureCalls++
+                if (featureCalls == 1) {
+                    featureEnteredA.complete(Unit)
+                    featureGateA.await()
+                }
+            }
+            onCloseEntered = {
+                closeCalls++
+                if (closeCalls == 1) {
+                    closeEnteredA.complete(Unit)
+                    closeGateA.await()
+                }
+            }
+        }
+        val manager = S75ProUsbConnectionManager(transport) { _, msg ->
+            if (msg.contains("waiting for prior attempt cleanup")) {
+                gateWaitSignals++
+                when (gateWaitSignals) {
+                    1 -> bWaitingOnGate.complete(Unit)
+                    2 -> cWaitingOnGate.complete(Unit)
+                    3 -> dWaitingOnGate.complete(Unit)
+                }
+            }
+        }
+
+        val attemptA = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        featureEnteredA.await()
+        manager.disconnect(listOf(usbConfig))
+
+        val attemptB = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        bWaitingOnGate.await()
+
+        featureGateA.complete(Unit)
+        closeEnteredA.await()
+
+        attemptB.cancel()
+        val attemptC = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        cWaitingOnGate.await()
+        attemptC.cancel()
+
+        val attemptD = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        dWaitingOnGate.await()
+        assertEquals(1, transport.openedIds.size)
+
+        closeGateA.complete(Unit)
+        attemptA.await()
+        runCatching { attemptB.await() }
+        runCatching { attemptC.await() }
+        val resD = attemptD.await()
+
+        assertEquals(S75ProUsbConnectionStatus.CONNECTED, resD.status)
+        assertTrue(transport.isHandleOpen("dev-cfg"))
+        assertEquals(2, transport.openedIds.size)
+        assertEquals(1, transport.closedIds.size)
+    }
+
+    @Test
+    fun `disconnect while OPENING closes self-opened handle once without marking CONNECTED`() = runBlocking {
+        val usbConfig = s75Interface("dev-cfg", "hidraw12", 3, 0xFF13, 0x0001, featureBytes = 64)
+        val openEntered = CompletableDeferred<Unit>()
+        val openGate = CompletableDeferred<Unit>()
+        val transport = FakeUsbTransport(listOf(usbConfig)).apply {
+            onOpenEntered = {
+                openEntered.complete(Unit)
+                openGate.await()
+            }
+        }
+        val manager = S75ProUsbConnectionManager(transport) { _, _ -> }
+
+        val attempt = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        openEntered.await()
+
+        manager.disconnect(listOf(usbConfig))
+        openGate.complete(Unit)
+        attempt.await()
+
+        assertEquals(S75ProUsbConnectionStatus.DISCOVERED, manager.state.value.status)
+        assertNull(manager.state.value.ownedDeviceId)
+        assertEquals(1, transport.openedIds.size)
+        assertEquals(1, transport.closedIds.size)
+        assertTrue(transport.featureRequestedIds.isEmpty())
     }
 
     @Test
@@ -360,20 +693,32 @@ class S75ProUsbConnectionManagerTest {
         val openedIds = mutableListOf<String>()
         val closedIds = mutableListOf<String>()
         val featureRequestedIds = mutableListOf<String>()
+        val operationLog = mutableListOf<String>()
+        private val openNodeHandles = mutableSetOf<String>()
         var openError: Throwable? = null
         var featureError: Throwable? = null
+        var closeErrorOnce: Throwable? = null
         var dropDeviceAfterOpen = false
         var onOpenEntered: (suspend () -> Unit)? = null
+        var onFeatureEntered: (suspend () -> Unit)? = null
+        var onCloseEntered: (suspend () -> Unit)? = null
         var featureResponse: ByteArray = ByteArray(64) // Default realistic idle buffer (all 0x00)
+
+        fun seedExternalOpen(deviceId: String) {
+            openNodeHandles.add(deviceId)
+        }
+
+        fun isHandleOpen(deviceId: String): Boolean = deviceId in openNodeHandles
 
         override val connectionEvents: Flow<Pair<HidrawDeviceInfo, Boolean>> = MutableSharedFlow()
 
-        override suspend fun enumerateDevices(): Result<List<HidrawDeviceInfo>> = Result.success(devices)
+        override suspend fun enumerateDevices(): Result<List<HidrawDeviceInfo>> =
+            Result.success(devices.map { it.copy(isOpened = it.deviceId in openNodeHandles) })
 
         override suspend fun getDeviceInfo(deviceId: String): Result<HidrawDeviceInfo> {
             val found = devices.firstOrNull { it.deviceId == deviceId }
                 ?: return Result.failure(NoSuchElementException("Not found: $deviceId"))
-            return Result.success(found)
+            return Result.success(found.copy(isOpened = found.deviceId in openNodeHandles))
         }
 
         override suspend fun getReportDescriptor(deviceId: String): Result<HidParsedDescriptor> =
@@ -381,8 +726,11 @@ class S75ProUsbConnectionManagerTest {
 
         override suspend fun open(deviceId: String): Result<Unit> {
             openedIds += deviceId
+            operationLog += "OPEN:$deviceId"
             onOpenEntered?.invoke()
             openError?.let { return Result.failure(it) }
+            // Mirrors RootDaemonMain.openNode: shared handle by nodePath/deviceId
+            openNodeHandles.add(deviceId)
             if (dropDeviceAfterOpen) {
                 devices = devices.filterNot { it.deviceId == deviceId }
             }
@@ -391,6 +739,13 @@ class S75ProUsbConnectionManagerTest {
 
         override suspend fun close(deviceId: String): Result<Unit> {
             closedIds += deviceId
+            operationLog += "CLOSE:$deviceId"
+            onCloseEntered?.invoke()
+            openNodeHandles.remove(deviceId)
+            closeErrorOnce?.let { err ->
+                closeErrorOnce = null
+                return Result.failure(err)
+            }
             return Result.success(Unit)
         }
 
@@ -402,6 +757,11 @@ class S75ProUsbConnectionManagerTest {
 
         override suspend fun receiveFeatureReport(deviceId: String, reportId: Int): Result<ByteArray> {
             featureRequestedIds += deviceId
+            operationLog += "GET_FEATURE:$deviceId"
+            onFeatureEntered?.invoke()
+            if (deviceId !in openNodeHandles) {
+                return Result.failure(IllegalStateException("HIDRAW device not opened: $deviceId"))
+            }
             featureError?.let { return Result.failure(it) }
             return Result.success(featureResponse)
         }

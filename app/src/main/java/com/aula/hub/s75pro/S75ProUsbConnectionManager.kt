@@ -5,13 +5,16 @@ import com.aula.hub.hidraw.HidReportType
 import com.aula.hub.hidraw.HidrawDeviceInfo
 import com.aula.hub.hidraw.RootHidTransport
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.coroutineContext
 
 enum class S75ProUsbConnectionStatus {
     DISCONNECTED,
@@ -44,13 +47,19 @@ data class S75ProUsbConnectionUiState(
     val errorMessage: String? = null
 )
 
+private data class OwnedHandle(
+    val deviceId: String,
+    val generation: Long
+)
+
 /**
  * Manages the native Root HIDRAW USB connection lifecycle for AULA S75 Pro.
  *
- * Completely independent of the Official Hub WebView / WebHID catalog.
- * Selects the configuration interface strictly via [S75ProDeviceSelector.isUsbConfigCandidate]
- * (0x0C45:0x800A, 0xFF13:0x0001, 64-byte Feature Report ID 0) and performs only
- * read-only open + GET_FEATURE(0) validation.
+ * Enforces a Single-Flight Cleanup Gate alongside monotonic generation IDs:
+ * - disconnect() immediately invalidates the active generation and updates UI without blocking on I/O.
+ * - A subsequent connect() awaits the previous invalidated attempt's cleanup completion signal
+ *   before re-reading device state and calling open(), preventing stale CMD_CLOSE from closing
+ *   a shared daemon handle in use by the new attempt.
  */
 class S75ProUsbConnectionManager(
     private val transport: RootHidTransport,
@@ -62,74 +71,151 @@ class S75ProUsbConnectionManager(
         }
     }
 ) {
-    private val connectionMutex = Mutex()
+    private val stateLock = Any()
+    private val generationCounter = AtomicLong(0L)
+    private var activeGeneration: Long = 0L
+    private var activeInFlight: Boolean = false
+    private var activeJob: Job? = null
+    private var activeCleanup: CompletableDeferred<Unit>? = null
+    private var ownedHandle: OwnedHandle? = null
+
     private val _state = MutableStateFlow(S75ProUsbConnectionUiState())
     val state: StateFlow<S75ProUsbConnectionUiState> = _state.asStateFlow()
 
     /**
-     * Synchronizes connection state with the latest discovered HIDRAW device list.
+     * Synchronizes connection state with the latest authoritative HIDRAW device list.
      * Cleans up stale ownership if an owned device is unplugged or replaced.
      */
     suspend fun onDevicesUpdated(devices: List<HidrawDeviceInfo>) {
         val candidates = devices.filter(S75ProDeviceSelector::isUsbConfigCandidate)
-        val current = _state.value
-        val ownedId = current.ownedDeviceId
+        var handleToClose: OwnedHandle? = null
 
-        if (ownedId != null) {
-            val stillPresent = devices.firstOrNull { it.deviceId == ownedId }
-            if (stillPresent == null) {
-                log("W", "Owned S75 Pro USB device disconnected: deviceId=$ownedId; cleaning up stale handle.")
-                withContext(NonCancellable) {
-                    runCatching { transport.close(ownedId) }
+        synchronized(stateLock) {
+            val current = _state.value
+            val owned = ownedHandle
+
+            if (owned != null) {
+                val stillPresent = devices.firstOrNull { it.deviceId == owned.deviceId }
+                if (stillPresent == null) {
+                    log("W", "Owned S75 Pro USB device disconnected: deviceId=${owned.deviceId}; cleaning up stale handle.")
+                    ownedHandle = null
+                    activeGeneration = generationCounter.incrementAndGet()
+                    activeInFlight = false
+                    activeJob = null
+                    handleToClose = owned
+                    transitionToDiscoveryLocked(candidates, priorError = "S75 Pro USB device disconnected. Please reconnect the keyboard.")
+                } else if (current.status == S75ProUsbConnectionStatus.CONNECTED) {
+                    _state.value = current.copy(selectedDevice = stillPresent)
+                    return
                 }
-                transitionToDiscoveryState(candidates, priorError = "S75 Pro USB device disconnected.")
+            } else if (current.status == S75ProUsbConnectionStatus.CONNECTED) {
+                val selectedId = current.selectedDevice?.deviceId
+                val stillPresent = selectedId?.let { id -> devices.firstOrNull { it.deviceId == id } }
+                if (stillPresent == null) {
+                    log("W", "Externally opened S75 Pro USB device disconnected: deviceId=$selectedId; no manager handle to close.")
+                    activeGeneration = generationCounter.incrementAndGet()
+                    transitionToDiscoveryLocked(candidates, priorError = "S75 Pro USB device disconnected. Please reconnect the keyboard.")
+                } else {
+                    _state.value = current.copy(selectedDevice = stillPresent)
+                }
                 return
-            }
-            if (current.status == S75ProUsbConnectionStatus.CONNECTED) {
-                _state.value = current.copy(selectedDevice = stillPresent)
+            } else if (activeInFlight) {
+                val inFlightId = current.selectedDevice?.deviceId
+                if (inFlightId != null && devices.none { it.deviceId == inFlightId }) {
+                    log("W", "S75 Pro USB device vanished during handshake: deviceId=$inFlightId")
+                    activeGeneration = generationCounter.incrementAndGet()
+                    activeInFlight = false
+                    val job = activeJob
+                    activeJob = null
+                    job?.cancel()
+                    transitionToDiscoveryLocked(candidates, priorError = "S75 Pro USB device disconnected during handshake.")
+                }
                 return
+            } else {
+                val keepError = if (current.status == S75ProUsbConnectionStatus.ERROR && candidates.isEmpty()) {
+                    current.errorMessage
+                } else {
+                    null
+                }
+                transitionToDiscoveryLocked(candidates, priorError = keepError)
             }
-        } else if (current.status == S75ProUsbConnectionStatus.CONNECTED) {
-            val selectedId = current.selectedDevice?.deviceId
-            val stillPresent = selectedId?.let { id -> devices.firstOrNull { it.deviceId == id } }
-            if (stillPresent == null) {
-                log("W", "Externally opened S75 Pro USB device disconnected: deviceId=$selectedId; no manager handle to close.")
-                transitionToDiscoveryState(candidates, priorError = "S75 Pro USB device disconnected.")
-                return
-            }
-            _state.value = current.copy(selectedDevice = stillPresent)
-            return
         }
 
-        if (current.status == S75ProUsbConnectionStatus.OPENING ||
-            current.status == S75ProUsbConnectionStatus.READING_FEATURE
-        ) {
-            if (current.selectedDevice != null && devices.none { it.deviceId == current.selectedDevice.deviceId }) {
-                log("W", "S75 Pro USB device vanished during handshake: deviceId=${current.selectedDevice.deviceId}")
+        if (handleToClose != null) {
+            withContext(NonCancellable) {
+                runCatching { transport.close(handleToClose!!.deviceId) }
             }
-            return
         }
+    }
 
-        transitionToDiscoveryState(candidates, priorError = if (current.status == S75ProUsbConnectionStatus.ERROR) current.errorMessage else null)
+    /**
+     * Connects to a specific [targetDeviceId] from the authoritative [devices] list.
+     * Rejects stale snapshots: if [targetDeviceId] is not present in [devices] or no longer
+     * matches [S75ProDeviceSelector.isUsbConfigCandidate], no open() is attempted.
+     */
+    suspend fun connectDevice(
+        targetDeviceId: String,
+        devices: List<HidrawDeviceInfo>
+    ): S75ProUsbConnectionUiState {
+        val currentMatch = devices.firstOrNull { it.deviceId == targetDeviceId }
+        if (currentMatch == null) {
+            val err = "S75 Pro USB device is no longer connected. Please reconnect the keyboard."
+            log("W", "Refusing stale connect/retry for missing deviceId=$targetDeviceId")
+            synchronized(stateLock) {
+                val candidates = devices.filter(S75ProDeviceSelector::isUsbConfigCandidate)
+                if (candidates.isEmpty()) {
+                    val next = S75ProUsbConnectionUiState(
+                        status = S75ProUsbConnectionStatus.DISCONNECTED,
+                        errorMessage = err
+                    )
+                    _state.value = next
+                    return next
+                }
+                transitionToDiscoveryLocked(candidates, priorError = err)
+                return _state.value
+            }
+        }
+        if (!S75ProDeviceSelector.isUsbConfigCandidate(currentMatch)) {
+            val err = "Selected interface ${currentMatch.nodePath} does not match S75 Pro USB Config (0xFF13:0x0001, 64B Feature)."
+            log("W", err)
+            synchronized(stateLock) {
+                val next = S75ProUsbConnectionUiState(
+                    status = S75ProUsbConnectionStatus.ERROR,
+                    selectedDevice = currentMatch,
+                    errorMessage = err
+                )
+                _state.value = next
+                return next
+            }
+        }
+        return connectInternal(listOf(currentMatch), explicitTargetId = currentMatch.deviceId)
     }
 
     /**
      * Connects to the unambiguously discovered S75 Pro USB configuration interface,
      * opens HIDRAW, performs read-only GET_FEATURE(0), and validates the Aula04 response.
      */
-    suspend fun connect(devices: List<HidrawDeviceInfo>): S75ProUsbConnectionUiState {
-        if (!connectionMutex.tryLock()) {
-            log("W", "Duplicate concurrent S75 Pro USB connect() rejected while handshake is in flight.")
-            return _state.value
-        }
+    suspend fun connect(devices: List<HidrawDeviceInfo>): S75ProUsbConnectionUiState =
+        connectInternal(devices, explicitTargetId = null)
 
-        var openedByThisAttempt = false
-        var targetDeviceId: String? = null
+    private suspend fun connectInternal(
+        devices: List<HidrawDeviceInfo>,
+        explicitTargetId: String?
+    ): S75ProUsbConnectionUiState {
+        val callerJob = coroutineContext[Job]
+        val myGeneration: Long
+        val priorCleanup: CompletableDeferred<Unit>?
+        val myCleanup = CompletableDeferred<Unit>()
+        val initialCandidateId: String
 
-        try {
+        synchronized(stateLock) {
+            if (activeInFlight) {
+                log("W", "Duplicate concurrent S75 Pro USB connect() rejected while handshake is in flight.")
+                return _state.value
+            }
             val candidates = devices.filter(S75ProDeviceSelector::isUsbConfigCandidate)
             if (candidates.isEmpty()) {
-                val err = "No S75 Pro USB configuration interface (0x0C45:0x800A, 0xFF13:0x0001, 64B Feature) found."
+                val err = "No S75 Pro USB configuration interface (0x0C45:0x800A, 0xFF13:0x0001, 64B Feature) found. Please reconnect the keyboard."
                 log("W", err)
                 val next = S75ProUsbConnectionUiState(
                     status = S75ProUsbConnectionStatus.DISCONNECTED,
@@ -138,7 +224,6 @@ class S75ProUsbConnectionManager(
                 _state.value = next
                 return next
             }
-
             if (candidates.size > 1) {
                 val summary = candidates.joinToString { "${it.nodePath} (IF #${it.interfaceNumber ?: "?"})" }
                 val err = "Ambiguous S75 Pro USB configuration interfaces detected: $summary"
@@ -152,105 +237,214 @@ class S75ProUsbConnectionManager(
                 return next
             }
 
-            val target = candidates.single()
+            initialCandidateId = explicitTargetId ?: candidates.single().deviceId
+            priorCleanup = activeCleanup
+            myGeneration = generationCounter.incrementAndGet()
+            activeGeneration = myGeneration
+            activeInFlight = true
+            activeJob = callerJob
+            activeCleanup = myCleanup
+        }
+
+        val openedByAttempt = AtomicBoolean(false)
+        val closedByAttempt = AtomicBoolean(false)
+        var targetDeviceId: String = initialCandidateId
+
+        suspend fun closeAttemptHandleOnce() {
+            if (openedByAttempt.get() && closedByAttempt.compareAndSet(false, true)) {
+                withContext(NonCancellable) {
+                    runCatching { transport.close(targetDeviceId) }
+                }
+            }
+        }
+
+        fun isCurrentGeneration(): Boolean = synchronized(stateLock) {
+            activeGeneration == myGeneration
+        }
+
+        fun publishIfCurrent(next: S75ProUsbConnectionUiState, keepOwned: Boolean = false): S75ProUsbConnectionUiState? {
+            return synchronized(stateLock) {
+                if (activeGeneration != myGeneration) {
+                    null
+                } else {
+                    activeInFlight = false
+                    activeJob = null
+                    ownedHandle = if (keepOwned && openedByAttempt.get()) {
+                        OwnedHandle(targetDeviceId, myGeneration)
+                    } else {
+                        null
+                    }
+                    _state.value = next
+                    next
+                }
+            }
+        }
+
+        try {
+            // Wait for any prior invalidated attempt's cleanup (including CMD_CLOSE) before
+            // reading live isOpened state or opening the shared daemon nodePath.
+            if (priorCleanup != null) {
+                log("I", "Attempt gen=$myGeneration waiting for prior attempt cleanup...")
+                priorCleanup.await()
+            }
+
+            if (!isCurrentGeneration()) {
+                log("I", "Attempt gen=$myGeneration invalidated while awaiting prior cleanup.")
+                return _state.value
+            }
+
+            // Re-read authoritative device state after prior cleanup has completed.
+            val target = transport.getDeviceInfo(initialCandidateId).getOrNull()
+            if (target == null) {
+                val err = "S75 Pro USB device is no longer connected. Please reconnect the keyboard."
+                log("W", "Target deviceId=$initialCandidateId absent after cleanup wait.")
+                val published = publishIfCurrent(
+                    S75ProUsbConnectionUiState(
+                        status = S75ProUsbConnectionStatus.DISCONNECTED,
+                        errorMessage = err
+                    )
+                )
+                return published ?: _state.value
+            }
+            if (!S75ProDeviceSelector.isUsbConfigCandidate(target)) {
+                val err = "Device ${target.nodePath} no longer matches S75 Pro USB Config (0xFF13:0x0001, 64B Feature)."
+                log("W", err)
+                val published = publishIfCurrent(
+                    S75ProUsbConnectionUiState(
+                        status = S75ProUsbConnectionStatus.ERROR,
+                        selectedDevice = target,
+                        errorMessage = err
+                    )
+                )
+                return published ?: _state.value
+            }
             targetDeviceId = target.deviceId
+
             val expectedPayloadBytes = target.parsedDescriptor
                 ?.expectedReportBytes(HidReportType.FEATURE, 0)
                 ?: Aula04Protocol.USB_REPORT_SIZE
-            val requestedIoctlBytes = expectedPayloadBytes + 1 // Leading Report ID 0 byte for HIDIOCGFEATURE
+            val requestedIoctlBytes = expectedPayloadBytes + 1
 
             log(
                 "I",
-                "Transition -> OPENING: vid=${target.vidHex} pid=${target.pidHex} " +
-                    "product='${target.usbProductName.ifBlank { target.hidName }}' " +
-                    "node=${target.nodePath} if=#${target.interfaceNumber ?: "?"} deviceId=${target.deviceId}"
+                "Transition -> OPENING (gen=$myGeneration): vid=${target.vidHex} pid=${target.pidHex} " +
+                    "node=${target.nodePath} if=#${target.interfaceNumber ?: "?"} deviceId=${target.deviceId} isOpened=${target.isOpened}"
             )
-            _state.value = S75ProUsbConnectionUiState(
-                status = S75ProUsbConnectionStatus.OPENING,
-                selectedDevice = target,
-                requestedFeatureLength = requestedIoctlBytes
-            )
+            synchronized(stateLock) {
+                if (activeGeneration != myGeneration) {
+                    return _state.value
+                }
+                _state.value = S75ProUsbConnectionUiState(
+                    status = S75ProUsbConnectionStatus.OPENING,
+                    selectedDevice = target,
+                    requestedFeatureLength = requestedIoctlBytes
+                )
+            }
 
             if (!target.isOpened) {
                 val openRes = transport.open(target.deviceId)
                 if (openRes.isFailure) {
                     val err = openRes.exceptionOrNull()?.message ?: "Failed to open ${target.nodePath}"
-                    log("E", "HIDRAW open failed for deviceId=${target.deviceId}: $err")
-                    val next = S75ProUsbConnectionUiState(
-                        status = S75ProUsbConnectionStatus.ERROR,
-                        selectedDevice = target,
-                        requestedFeatureLength = requestedIoctlBytes,
-                        errorMessage = "HIDRAW open failed: $err"
+                    log("E", "HIDRAW open failed (gen=$myGeneration) for deviceId=${target.deviceId}: $err")
+                    val published = publishIfCurrent(
+                        S75ProUsbConnectionUiState(
+                            status = S75ProUsbConnectionStatus.ERROR,
+                            selectedDevice = target,
+                            requestedFeatureLength = requestedIoctlBytes,
+                            errorMessage = "HIDRAW open failed: $err"
+                        )
                     )
-                    _state.value = next
-                    return next
+                    return published ?: _state.value
                 }
-                openedByThisAttempt = true
+                openedByAttempt.set(true)
             }
-            log("I", "HIDRAW open succeeded: deviceId=${target.deviceId} node=${target.nodePath}")
 
-            // Verify device was not unplugged during open()
+            if (!isCurrentGeneration()) {
+                log("I", "Attempt gen=$myGeneration invalidated after open(); closing own handle.")
+                closeAttemptHandleOnce()
+                return _state.value
+            }
+
             val refreshed = transport.getDeviceInfo(target.deviceId).getOrNull()
             if (refreshed == null) {
                 val err = "Device ${target.nodePath} disconnected during open."
                 log("E", err)
-                closeSafely(target.deviceId, openedByThisAttempt)
-                val next = S75ProUsbConnectionUiState(
-                    status = S75ProUsbConnectionStatus.ERROR,
-                    selectedDevice = target,
-                    errorMessage = err
+                closeAttemptHandleOnce()
+                val published = publishIfCurrent(
+                    S75ProUsbConnectionUiState(
+                        status = S75ProUsbConnectionStatus.ERROR,
+                        selectedDevice = target,
+                        errorMessage = err
+                    )
                 )
-                _state.value = next
-                return next
+                return published ?: _state.value
             }
 
             log(
                 "I",
-                "Transition -> READING_FEATURE: reportId=0 requestedIoctlBytes=$requestedIoctlBytes deviceId=${target.deviceId}"
+                "Transition -> READING_FEATURE (gen=$myGeneration): reportId=0 requestedIoctlBytes=$requestedIoctlBytes deviceId=${target.deviceId}"
             )
-            _state.value = _state.value.copy(
-                status = S75ProUsbConnectionStatus.READING_FEATURE,
-                selectedDevice = refreshed
-            )
+            synchronized(stateLock) {
+                if (activeGeneration == myGeneration) {
+                    _state.value = _state.value.copy(
+                        status = S75ProUsbConnectionStatus.READING_FEATURE,
+                        selectedDevice = refreshed
+                    )
+                }
+            }
+            if (!isCurrentGeneration()) {
+                log("I", "Attempt gen=$myGeneration invalidated before GET_FEATURE; closing own handle.")
+                closeAttemptHandleOnce()
+                return _state.value
+            }
 
             val adapter = S75ProUsbFeatureTransport(transport, refreshed)
             val featureRes = adapter.getFeatureReport(0)
+
+            if (!isCurrentGeneration()) {
+                log("I", "Attempt gen=$myGeneration invalidated during GET_FEATURE; discarding result and closing own handle.")
+                closeAttemptHandleOnce()
+                return _state.value
+            }
+
             if (featureRes.isFailure) {
                 val rawErr = featureRes.exceptionOrNull()?.message ?: "HIDIOCGFEATURE failed"
-                log("E", "GET_FEATURE(0) ioctl failed for deviceId=${target.deviceId}: $rawErr")
-                closeSafely(target.deviceId, openedByThisAttempt)
-                val next = S75ProUsbConnectionUiState(
-                    status = S75ProUsbConnectionStatus.ERROR,
-                    selectedDevice = refreshed,
-                    requestedFeatureLength = requestedIoctlBytes,
-                    responseKind = FeatureResponseKind.NATIVE_IOCTL_ERROR,
-                    errorMessage = "GET_FEATURE(0) failed: $rawErr"
+                log("E", "GET_FEATURE(0) ioctl failed (gen=$myGeneration) for deviceId=${target.deviceId}: $rawErr")
+                closeAttemptHandleOnce()
+                val published = publishIfCurrent(
+                    S75ProUsbConnectionUiState(
+                        status = S75ProUsbConnectionStatus.ERROR,
+                        selectedDevice = refreshed,
+                        requestedFeatureLength = requestedIoctlBytes,
+                        responseKind = FeatureResponseKind.NATIVE_IOCTL_ERROR,
+                        errorMessage = "GET_FEATURE(0) failed: $rawErr"
+                    )
                 )
-                _state.value = next
-                return next
+                return published ?: _state.value
             }
 
             val raw = featureRes.getOrThrow()
             val rawHex = Aula04Protocol.toHex(raw)
-            log("I", "GET_FEATURE(0) returned ${raw.size} bytes: hex=[$rawHex]")
+            log("I", "GET_FEATURE(0) returned ${raw.size} bytes (gen=$myGeneration): hex=[$rawHex]")
 
             val ack = try {
                 Aula04Protocol.decodeUsbFeatureResponse(raw)
             } catch (t: Throwable) {
                 val err = "Malformed Feature Report (${raw.size}B): ${t.message}"
                 log("E", err)
-                closeSafely(target.deviceId, openedByThisAttempt)
-                val next = S75ProUsbConnectionUiState(
-                    status = S75ProUsbConnectionStatus.ERROR,
-                    selectedDevice = refreshed,
-                    requestedFeatureLength = requestedIoctlBytes,
-                    actualResponseLength = raw.size,
-                    responseHex = rawHex,
-                    responseKind = FeatureResponseKind.MALFORMED_RESPONSE,
-                    errorMessage = err
+                closeAttemptHandleOnce()
+                val published = publishIfCurrent(
+                    S75ProUsbConnectionUiState(
+                        status = S75ProUsbConnectionStatus.ERROR,
+                        selectedDevice = refreshed,
+                        requestedFeatureLength = requestedIoctlBytes,
+                        actualResponseLength = raw.size,
+                        responseHex = rawHex,
+                        responseKind = FeatureResponseKind.MALFORMED_RESPONSE,
+                        errorMessage = err
+                    )
                 )
-                _state.value = next
-                return next
+                return published ?: _state.value
             }
 
             val summary = "header=0x%02X op=0x%02X b2=0x%02X status=0x%02X"
@@ -261,51 +455,79 @@ class S75ProUsbConnectionManager(
                 FeatureResponseKind.READ_OK_NO_CMD
             }
 
-            log(
-                "I",
-                "Transition -> CONNECTED (read-only handshake): deviceId=${target.deviceId} " +
-                    "kind=$responseKind owned=$openedByThisAttempt $summary"
-            )
             val next = S75ProUsbConnectionUiState(
                 status = S75ProUsbConnectionStatus.CONNECTED,
                 selectedDevice = refreshed.copy(isOpened = true),
-                ownedDeviceId = if (openedByThisAttempt) target.deviceId else null,
+                ownedDeviceId = if (openedByAttempt.get()) target.deviceId else null,
                 requestedFeatureLength = requestedIoctlBytes,
                 actualResponseLength = raw.size,
                 responseHex = rawHex,
                 responseKind = responseKind,
                 decodedStatusSummary = summary
             )
-            _state.value = next
-            return next
+            val published = publishIfCurrent(next, keepOwned = true)
+            if (published == null) {
+                log("I", "Attempt gen=$myGeneration became stale before CONNECTED commit; closing own handle.")
+                closeAttemptHandleOnce()
+                return _state.value
+            }
+            log("I", "Transition -> CONNECTED (gen=$myGeneration, owned=${openedByAttempt.get()}): deviceId=${target.deviceId} $summary")
+            return published
         } catch (ce: CancellationException) {
-            closeSafely(targetDeviceId, openedByThisAttempt)
+            closeAttemptHandleOnce()
             throw ce
         } finally {
-            connectionMutex.unlock()
+            withContext(NonCancellable) {
+                // Transitive gate invariant: never release myCleanup until priorCleanup has
+                // finished, even if this attempt was cancelled while waiting on priorCleanup.
+                priorCleanup?.await()
+                // Ensure any handle opened by an invalidated/failed attempt is closed before releasing the gate.
+                if (!isCurrentGeneration()) {
+                    closeAttemptHandleOnce()
+                }
+            }
+            synchronized(stateLock) {
+                if (activeGeneration == myGeneration) {
+                    activeInFlight = false
+                    activeJob = null
+                }
+                if (activeCleanup === myCleanup) {
+                    activeCleanup = null
+                }
+            }
+            myCleanup.complete(Unit)
         }
     }
 
     /**
-     * Explicitly closes any owned HIDRAW file descriptor and resets state.
+     * Immediately invalidates any in-flight connection attempt and closes ONLY
+     * a handle currently owned by this manager.
      */
     suspend fun disconnect(devices: List<HidrawDeviceInfo> = emptyList()) {
-        connectionMutex.withLock {
-            val ownedId = _state.value.ownedDeviceId
-            if (ownedId != null) {
-                log("I", "Disconnecting manager-owned S75 Pro USB session: deviceId=$ownedId")
-                withContext(NonCancellable) {
-                    runCatching { transport.close(ownedId) }
-                }
-            } else if (_state.value.selectedDevice != null) {
-                log("I", "Disconnecting UI state only; external HIDRAW handle is not owned by this manager.")
-            }
+        val jobToCancel: Job?
+        val handleToClose: OwnedHandle?
+
+        synchronized(stateLock) {
+            activeGeneration = generationCounter.incrementAndGet()
+            activeInFlight = false
+            jobToCancel = activeJob
+            activeJob = null
+            handleToClose = ownedHandle
+            ownedHandle = null
             val candidates = devices.filter(S75ProDeviceSelector::isUsbConfigCandidate)
-            transitionToDiscoveryState(candidates, priorError = null)
+            transitionToDiscoveryLocked(candidates, priorError = null)
+        }
+
+        jobToCancel?.cancel()
+        if (handleToClose != null) {
+            log("I", "Disconnecting manager-owned S75 Pro USB session (gen=${handleToClose.generation}): deviceId=${handleToClose.deviceId}")
+            withContext(NonCancellable) {
+                runCatching { transport.close(handleToClose.deviceId) }
+            }
         }
     }
 
-    private fun transitionToDiscoveryState(
+    private fun transitionToDiscoveryLocked(
         candidates: List<HidrawDeviceInfo>,
         priorError: String?
     ) {
@@ -324,14 +546,6 @@ class S75ProUsbConnectionManager(
                 ambiguousCandidates = candidates,
                 errorMessage = priorError ?: "Multiple S75 Pro USB configuration interfaces detected."
             )
-        }
-    }
-
-    private suspend fun closeSafely(deviceId: String?, shouldClose: Boolean) {
-        if (shouldClose && deviceId != null) {
-            withContext(NonCancellable) {
-                runCatching { transport.close(deviceId) }
-            }
         }
     }
 
