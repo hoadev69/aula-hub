@@ -6,11 +6,13 @@ import com.aula.hub.hidraw.HidReportDescriptorParser
 import com.aula.hub.hidraw.HidrawDeviceInfo
 import com.aula.hub.hidraw.RootHidTransport
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -171,16 +173,19 @@ class S75ProReadOnlyProbeTest {
     @Test
     fun `concurrent probe on same deviceId is rejected while in flight`() = runBlocking {
         val gate = CompletableDeferred<Unit>()
+        var openCalls = 0
+        var receiveFeatureCalls = 0
         val fake = object : RootHidTransport {
             override val connectionEvents: Flow<Pair<HidrawDeviceInfo, Boolean>> = emptyFlow()
             override suspend fun enumerateDevices(): Result<List<HidrawDeviceInfo>> = Result.success(emptyList())
             override suspend fun getDeviceInfo(deviceId: String): Result<HidrawDeviceInfo> = Result.failure(UnsupportedOperationException())
             override suspend fun getReportDescriptor(deviceId: String): Result<HidParsedDescriptor> = Result.failure(UnsupportedOperationException())
-            override suspend fun open(deviceId: String): Result<Unit> = Result.success(Unit)
+            override suspend fun open(deviceId: String): Result<Unit> { openCalls++; return Result.success(Unit) }
             override suspend fun close(deviceId: String): Result<Unit> = Result.success(Unit)
             override suspend fun sendReport(deviceId: String, reportId: Int, data: ByteArray): Result<Int> = Result.success(0)
             override suspend fun sendFeatureReport(deviceId: String, reportId: Int, data: ByteArray): Result<Int> = Result.success(0)
             override suspend fun receiveFeatureReport(deviceId: String, reportId: Int): Result<ByteArray> {
+                receiveFeatureCalls++
                 gate.await()
                 return Result.success(ByteArray(65))
             }
@@ -189,11 +194,24 @@ class S75ProReadOnlyProbeTest {
 
         val runner = S75ProReadOnlyProbeRunner()
         val dev = usbConfigDevice(opened = true)
-        val first = async { runner.probeUsbFeatureZero(fake, dev) }
-        val second = runner.probeUsbFeatureZero(fake, dev)
-        assertEquals(ProbeStatus.RUNNING, second.status)
-        gate.complete(Unit)
-        assertEquals(ProbeStatus.SUCCESS, first.await().status)
+        withTimeout(1000) {
+            val first = async(start = CoroutineStart.UNDISPATCHED) { runner.probeUsbFeatureZero(fake, dev) }
+            assertTrue(runner.isRunning(dev.deviceId))
+
+            val second = runner.probeUsbFeatureZero(fake, dev)
+            assertEquals(ProbeStatus.RUNNING, second.status)
+            assertEquals(0, openCalls)
+            assertEquals(1, receiveFeatureCalls)
+
+            gate.complete(Unit)
+            assertEquals(ProbeStatus.SUCCESS, first.await().status)
+            assertFalse(runner.isRunning(dev.deviceId))
+
+            val third = runner.probeUsbFeatureZero(fake, dev)
+            assertEquals(ProbeStatus.SUCCESS, third.status)
+            assertEquals(0, openCalls)
+            assertEquals(2, receiveFeatureCalls)
+        }
     }
 
     @Test
