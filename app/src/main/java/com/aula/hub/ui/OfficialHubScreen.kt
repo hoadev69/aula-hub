@@ -486,6 +486,7 @@ fun OfficialHubScreen(
         val statusLabel = when (s75UsbState.status) {
             S75ProUsbConnectionStatus.DISCONNECTED -> "Đã ngắt kết nối"
             S75ProUsbConnectionStatus.DISCOVERED -> "Đã phát hiện thiết bị"
+            S75ProUsbConnectionStatus.AMBIGUOUS -> "Nhiều interface trùng khớp"
             S75ProUsbConnectionStatus.OPENING -> "Đang kết nối..."
             S75ProUsbConnectionStatus.READING_FEATURE -> "Đang đồng bộ..."
             S75ProUsbConnectionStatus.CONNECTED -> "Đã kết nối"
