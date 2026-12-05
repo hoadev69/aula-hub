@@ -31,13 +31,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.aula.hub.core.AppDependencies
 import com.aula.hub.hidraw.HidrawDeviceInfo
+import com.aula.hub.profiles.DeviceProfileRegistry
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HidrawInspectorScreen(
     devices: List<HidrawDeviceInfo>,
     statusMessage: String?,
+    profileRegistry: DeviceProfileRegistry = AppDependencies.profileRegistry,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onSelectDevice: (String) -> Unit
@@ -110,8 +113,9 @@ fun HidrawInspectorScreen(
                         modifier = Modifier.widthIn(max = 840.dp).fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
+                            val resolution = profileRegistry.resolve(device)
                             Text(
-                                text = device.matchedProfileLabel ?: device.displayTitle,
+                                text = resolution.displayLabel,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )

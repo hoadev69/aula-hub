@@ -33,8 +33,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.aula.hub.core.AppDependencies
 import com.aula.hub.hidraw.HidrawDeviceInfo
 import com.aula.hub.hidraw.RootDaemonState
+import com.aula.hub.profiles.DeviceProfileRegistry
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -44,6 +46,7 @@ fun HomeScreen(
     statusMessage: String?,
     rootDiagnosticsReport: String? = null,
     isRunningDiagnostics: Boolean = false,
+    profileRegistry: DeviceProfileRegistry = AppDependencies.profileRegistry,
     onRefresh: () -> Unit,
     onRunRootDiagnostics: () -> Unit = {},
     onOpenInspector: () -> Unit,
@@ -190,8 +193,9 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
+                                val resolution = profileRegistry.resolve(device)
                                 Text(
-                                    text = device.matchedProfileLabel ?: device.displayTitle,
+                                    text = resolution.displayLabel,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )

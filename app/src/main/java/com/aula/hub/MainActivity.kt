@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import com.aula.hub.core.AppDependencies
 import com.aula.hub.core.AppScreen
 import com.aula.hub.hidraw.HidInputReportEvent
 import com.aula.hub.hidraw.RootDiagnostics
@@ -61,6 +62,7 @@ private fun AulaHubApp(
     val devices by rootHidService.registry.devices.collectAsState()
     val rootState by rootHidService.registry.rootState.collectAsState()
     val statusMessage by rootHidService.registry.statusMessage.collectAsState()
+    val profileRegistry = remember { AppDependencies.profileRegistry }
     var currentScreen by remember { mutableStateOf<AppScreen>(AppScreen.Home) }
     var recentInputReports by remember { mutableStateOf<List<HidInputReportEvent>>(emptyList()) }
     var lastFeatureResult by remember { mutableStateOf<String?>(null) }
@@ -87,6 +89,7 @@ private fun AulaHubApp(
                 statusMessage = statusMessage,
                 rootDiagnosticsReport = rootDiagnosticsText,
                 isRunningDiagnostics = isRunningDiagnostics,
+                profileRegistry = profileRegistry,
                 onRefresh = { scope.launch { rootHidService.enumerateDevices() } },
                 onRunRootDiagnostics = {
                     scope.launch {
@@ -113,6 +116,7 @@ private fun AulaHubApp(
             HidrawInspectorScreen(
                 devices = devices,
                 statusMessage = statusMessage,
+                profileRegistry = profileRegistry,
                 onBack = { currentScreen = AppScreen.Home },
                 onRefresh = { scope.launch { rootHidService.enumerateDevices() } },
                 onSelectDevice = { deviceId ->
