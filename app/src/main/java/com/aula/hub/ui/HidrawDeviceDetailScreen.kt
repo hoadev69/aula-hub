@@ -27,6 +27,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -36,11 +42,19 @@ import com.aula.hub.hidraw.HidCollectionNode
 import com.aula.hub.hidraw.HidInputReportEvent
 import com.aula.hub.hidraw.HidReportType
 import com.aula.hub.hidraw.HidrawDeviceInfo
+import com.aula.hub.hidraw.RootHidTransport
+import com.aula.hub.s75pro.ProbeStatus
+import com.aula.hub.s75pro.S75ProDeviceSelector
+import com.aula.hub.s75pro.S75ProProbeUiState
+import com.aula.hub.s75pro.S75ProReadOnlyProbeRunner
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HidrawDeviceDetailScreen(
     device: HidrawDeviceInfo?,
+    transport: RootHidTransport? = null,
     statusMessage: String?,
     recentInputReports: List<HidInputReportEvent>,
     lastFeatureResult: String?,
@@ -49,6 +63,17 @@ fun HidrawDeviceDetailScreen(
     onClose: (String) -> Unit,
     onReadFeatureReport: (String, Int) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
+    val probeRunner = remember(transport) { S75ProReadOnlyProbeRunner() }
+    var probeState by remember(device?.deviceId) { mutableStateOf(S75ProProbeUiState()) }
+    var activeProbeJob by remember(device?.deviceId) { mutableStateOf<Job?>(null) }
+
+    DisposableEffect(device?.deviceId) {
+        onDispose {
+            activeProbeJob?.cancel()
+            activeProbeJob = null
+        }
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -125,6 +150,101 @@ fun HidrawDeviceDetailScreen(
                             } else {
                                 OutlinedButton(onClick = { onClose(device.deviceId) }) {
                                     Text("Close HIDRAW")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val isS75UsbConfig = S75ProDeviceSelector.isUsbConfigCandidate(device)
+            val isS75DongleConfig = S75ProDeviceSelector.isDongleConfigCandidate(device)
+            if (transport != null && (isS75UsbConfig || isS75DongleConfig)) {
+                item {
+                    ElevatedCard(modifier = Modifier.widthIn(max = 840.dp).fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = "S75 Pro Read-Only Probe",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Manual read-only verification (no config write, no APPLY/RESET).",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            val isRunning = probeState.status == ProbeStatus.RUNNING
+                            if (isS75UsbConfig) {
+                                Button(
+                                    enabled = !isRunning && activeProbeJob?.isActive != true,
+                                    onClick = {
+                                        if (probeRunner.isRunning(device.deviceId)) return@Button
+                                        probeState = S75ProProbeUiState(
+                                            status = ProbeStatus.RUNNING,
+                                            modeLabel = "USB GET_FEATURE_REPORT(0)",
+                                            deviceId = device.deviceId,
+                                            deviceIdentity = "${device.vidHex}:${device.pidHex} (${device.nodePath})",
+                                            interfaceNumber = device.interfaceNumber,
+                                            reportId = 0
+                                        )
+                                        activeProbeJob = scope.launch {
+                                            probeState = probeRunner.probeUsbFeatureZero(transport, device)
+                                        }
+                                    }
+                                ) {
+                                    Text(if (isRunning) "Probing..." else "Read-Only Probe (GET_FEATURE 0)")
+                                }
+                            }
+                            if (isS75DongleConfig) {
+                                Button(
+                                    enabled = !isRunning && activeProbeJob?.isActive != true,
+                                    onClick = {
+                                        if (probeRunner.isRunning(device.deviceId)) return@Button
+                                        probeState = S75ProProbeUiState(
+                                            status = ProbeStatus.RUNNING,
+                                            modeLabel = "2.4G BATTERY (0x20)",
+                                            deviceId = device.deviceId,
+                                            deviceIdentity = "${device.vidHex}:${device.pidHex} (${device.nodePath})",
+                                            interfaceNumber = device.interfaceNumber,
+                                            reportId = 0
+                                        )
+                                        activeProbeJob = scope.launch {
+                                            probeState = probeRunner.probeDongleBattery(transport, device)
+                                        }
+                                    }
+                                ) {
+                                    Text(if (isRunning) "Probing..." else "Read-Only Probe (2.4G BATTERY)")
+                                }
+                            }
+
+                            if (probeState.status != ProbeStatus.IDLE) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                HorizontalDivider()
+                                Spacer(modifier = Modifier.height(8.dp))
+                                DetailRow("Probe Status", probeState.status.name)
+                                if (probeState.deviceIdentity.isNotBlank()) {
+                                    DetailRow("Device Identity", probeState.deviceIdentity)
+                                }
+                                DetailRow("Interface", "#${probeState.interfaceNumber ?: "?"}")
+                                DetailRow("Report ID", "0x%02X".format(probeState.reportId))
+                                probeState.requestHex?.let { DetailRow("Request Hex", it) }
+                                probeState.responseLength?.let { DetailRow("Response Length", "$it bytes") }
+                                probeState.responseHex?.let { DetailRow("Response Hex", it) }
+                                probeState.checksumValid?.let { valid ->
+                                    DetailRow("Checksum", if (valid) "VALID" else "INVALID")
+                                }
+                                probeState.batteryPercent?.let { pct ->
+                                    DetailRow("Battery", "$pct%")
+                                }
+                                probeState.parsedStatus?.let { DetailRow("Parsed Status", it) }
+                                probeState.errorMessage?.let { err ->
+                                    Text(
+                                        text = "Error: $err",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontFamily = FontFamily.Monospace
+                                    )
                                 }
                             }
                         }

@@ -94,10 +94,31 @@ object HidrawSysfsParser {
                 0 -> "AULA S75 Pro 2.4G Dongle (Keyboard)"
                 1 -> "AULA S75 Pro 2.4G Dongle (Mouse)"
                 2 -> "AULA S75 Pro 2.4G Dongle (Consumer/Keyboard/System)"
+                3 -> {
+                    val hasFf60 = descriptor?.collections?.any {
+                        it.usagePage == 0xFF60 && it.usage == 0x0061
+                    } == true
+                    if (hasFf60) "AULA S75 Pro 2.4G Dongle (Config 0xFF60)" else "AULA S75 Pro 2.4G Dongle"
+                }
                 4 -> "AULA S75 Pro 2.4G Dongle (Vendor-Defined)"
                 else -> {
                     val hasFf59 = descriptor?.collections?.any { it.usagePage == 0xFF59 } == true
                     if (hasFf59) "AULA S75 Pro 2.4G Dongle (Vendor 0xFF59)" else "AULA S75 Pro 2.4G Dongle"
+                }
+            }
+            vendorId == 0x0C45 && productId == 0x800A -> {
+                val hasFf13Feature = descriptor?.collections?.any {
+                    it.usagePage == 0xFF13 && it.usage == 0x0001
+                } == true && descriptor.expectedReportBytes(HidReportType.FEATURE, 0) == 64
+                val hasFf68Screen = descriptor?.collections?.any {
+                    it.usagePage == 0xFF68 && it.usage == 0x0061
+                } == true
+                when {
+                    hasFf13Feature -> "AULA S75 Pro USB (Config 0xFF13)"
+                    hasFf68Screen -> "AULA S75 Pro USB (Screen 0xFF68)"
+                    interfaceNumber == 0 -> "AULA S75 Pro USB (Keyboard)"
+                    interfaceNumber == 1 -> "AULA S75 Pro USB (Consumer/NKRO/Mouse)"
+                    else -> "AULA S75 Pro USB"
                 }
             }
             else -> null

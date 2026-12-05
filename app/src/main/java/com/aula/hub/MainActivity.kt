@@ -134,6 +134,7 @@ private fun AulaHubApp(
             }
             HidrawDeviceDetailScreen(
                 device = selected,
+                transport = rootHidService,
                 statusMessage = statusMessage,
                 recentInputReports = recentInputReports,
                 lastFeatureResult = lastFeatureResult,
