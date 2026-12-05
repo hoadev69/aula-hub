@@ -65,7 +65,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.text.font.FontFamily
 import com.aula.hub.bridge.WebHidBridge
 import com.aula.hub.hidraw.HidrawDeviceInfo
 import com.aula.hub.hidraw.RootHidTransport
