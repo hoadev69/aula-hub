@@ -12,11 +12,13 @@ import com.aula.hub.hidraw.RootHidTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -303,7 +305,10 @@ class S75ProUsbConnectionManagerTest {
                 callCount++
                 if (callCount == 1) {
                     featureEnteredA.complete(Unit)
-                    featureGateA.await()
+                    // Real Linux HIDIOCGFEATURE ioctl is synchronous/non-cancellable until it returns.
+                    withContext(NonCancellable) {
+                        featureGateA.await()
+                    }
                 }
             }
         }
@@ -323,7 +328,7 @@ class S75ProUsbConnectionManagerTest {
 
         // Resume A so A exits Feature(0), closes its own handle, and releases the cleanup gate.
         featureGateA.complete(Unit)
-        assertTrue(runCatching { attemptA.await() }.exceptionOrNull() is CancellationException)
+        attemptA.await()
         val resB = jobB.await()
 
         // Verify exact operation order: A opens -> A gets feature -> A closes -> B opens -> B gets feature!
