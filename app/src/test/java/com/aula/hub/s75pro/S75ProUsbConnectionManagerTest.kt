@@ -581,6 +581,94 @@ class S75ProUsbConnectionManagerTest {
     }
 
     @Test
+    fun `stale finally of cancelled B does not reset in-flight state or gate of newer attempt C`() = runBlocking {
+        val usbConfig = s75Interface("dev-cfg", "hidraw12", 3, 0xFF13, 0x0001, featureBytes = 64)
+        val featureEnteredA = CompletableDeferred<Unit>()
+        val featureGateA = CompletableDeferred<Unit>()
+        val closeEnteredA = CompletableDeferred<Unit>()
+        val closeGateA = CompletableDeferred<Unit>()
+        val openEnteredC = CompletableDeferred<Unit>()
+        val openGateC = CompletableDeferred<Unit>()
+        val bWaitingOnGate = CompletableDeferred<Unit>()
+        val cWaitingOnGate = CompletableDeferred<Unit>()
+        var featureCalls = 0
+        var closeCalls = 0
+        var openCalls = 0
+        var gateWaitSignals = 0
+
+        val transport = FakeUsbTransport(listOf(usbConfig)).apply {
+            onFeatureEntered = {
+                featureCalls++
+                if (featureCalls == 1) {
+                    featureEnteredA.complete(Unit)
+                    featureGateA.await()
+                }
+            }
+            onCloseEntered = {
+                closeCalls++
+                if (closeCalls == 1) {
+                    closeEnteredA.complete(Unit)
+                    closeGateA.await()
+                }
+            }
+            onOpenEntered = {
+                openCalls++
+                if (openCalls == 2) {
+                    openEnteredC.complete(Unit)
+                    openGateC.await()
+                }
+            }
+        }
+        val manager = S75ProUsbConnectionManager(transport) { _, msg ->
+            if (msg.contains("waiting for prior attempt cleanup")) {
+                gateWaitSignals++
+                when (gateWaitSignals) {
+                    1 -> bWaitingOnGate.complete(Unit)
+                    2 -> cWaitingOnGate.complete(Unit)
+                }
+            }
+        }
+
+        val attemptA = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        featureEnteredA.await()
+        manager.disconnect(listOf(usbConfig))
+
+        val attemptB = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        bWaitingOnGate.await()
+
+        featureGateA.complete(Unit)
+        closeEnteredA.await()
+
+        // Cancel B while A is held in CLOSE; C must still register on the gate (not be rejected
+        // as a duplicate in-flight attempt) and wait for the whole predecessor chain.
+        attemptB.cancel()
+        val attemptC = async(Dispatchers.Default) { manager.connect(listOf(usbConfig)) }
+        cWaitingOnGate.await()
+        assertEquals(1, transport.openedIds.size)
+
+        // Let A finish CLOSE; B's stale finally completes, then C proceeds and is held inside OPEN.
+        closeGateA.complete(Unit)
+        attemptA.await()
+        runCatching { attemptB.await() }
+        openEnteredC.await()
+
+        // B's finally has fully completed. It must not have cleared C's in-flight state:
+        // a duplicate connect while C is mid-OPEN is still rejected and performs no OPEN.
+        val duplicate = manager.connect(listOf(usbConfig))
+        assertEquals(S75ProUsbConnectionStatus.OPENING, duplicate.status)
+        assertEquals(2, transport.openedIds.size)
+
+        openGateC.complete(Unit)
+        val resC = attemptC.await()
+        assertEquals(S75ProUsbConnectionStatus.CONNECTED, resC.status)
+        assertEquals("dev-cfg", resC.ownedDeviceId)
+        assertTrue(transport.isHandleOpen("dev-cfg"))
+        // Only A's handle was closed; C's handle stays open and owned.
+        assertEquals(1, transport.closedIds.size)
+        assertEquals("dev-cfg", manager.state.value.ownedDeviceId)
+    }
+
+    @Test
     fun `disconnect while OPENING closes self-opened handle once without marking CONNECTED`() = runBlocking {
         val usbConfig = s75Interface("dev-cfg", "hidraw12", 3, 0xFF13, 0x0001, featureBytes = 64)
         val openEntered = CompletableDeferred<Unit>()

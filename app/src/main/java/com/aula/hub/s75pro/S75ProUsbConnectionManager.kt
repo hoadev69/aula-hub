@@ -209,7 +209,9 @@ class S75ProUsbConnectionManager(
         val initialCandidateId: String
 
         synchronized(stateLock) {
-            if (activeInFlight) {
+            // A cancelled attempt (job no longer active) is only draining its cleanup gate and
+            // must not block a new attempt; the new attempt will await its cleanup signal instead.
+            if (activeInFlight && activeJob?.isActive != false) {
                 log("W", "Duplicate concurrent S75 Pro USB connect() rejected while handshake is in flight.")
                 return _state.value
             }
@@ -270,6 +272,9 @@ class S75ProUsbConnectionManager(
                     activeInFlight = false
                     activeJob = null
                     ownedHandle = if (keepOwned && openedByAttempt.get()) {
+                        // Ownership transfers to the manager (closed by disconnect/unplug),
+                        // so this attempt must never close the handle again in its finally.
+                        closedByAttempt.set(true)
                         OwnedHandle(targetDeviceId, myGeneration)
                     } else {
                         null
@@ -477,25 +482,32 @@ class S75ProUsbConnectionManager(
             closeAttemptHandleOnce()
             throw ce
         } finally {
-            withContext(NonCancellable) {
-                // Transitive gate invariant: never release myCleanup until priorCleanup has
-                // finished, even if this attempt was cancelled while waiting on priorCleanup.
-                priorCleanup?.await()
-                // Ensure any handle opened by an invalidated/failed attempt is closed before releasing the gate.
-                if (!isCurrentGeneration()) {
-                    closeAttemptHandleOnce()
-                }
-            }
+            // 1) Release in-flight state immediately (only if this attempt still owns the generation)
+            //    so a cancelled attempt never blocks a newer attempt while draining cleanup.
             synchronized(stateLock) {
                 if (activeGeneration == myGeneration) {
                     activeInFlight = false
                     activeJob = null
                 }
-                if (activeCleanup === myCleanup) {
-                    activeCleanup = null
+            }
+            withContext(NonCancellable) {
+                try {
+                    // 2) Transitive gate invariant: never release myCleanup before priorCleanup finished,
+                    //    even if this attempt was cancelled while waiting on priorCleanup.
+                    priorCleanup?.await()
+                    // 3) Close the handle this attempt opened (no-op if never opened, already closed,
+                    //    or ownership was transferred to the manager on CONNECTED).
+                    closeAttemptHandleOnce()
+                } finally {
+                    // 4) Clear the gate only if it still points at this attempt, then always signal.
+                    synchronized(stateLock) {
+                        if (activeCleanup === myCleanup) {
+                            activeCleanup = null
+                        }
+                    }
+                    myCleanup.complete(Unit)
                 }
             }
-            myCleanup.complete(Unit)
         }
     }
 
