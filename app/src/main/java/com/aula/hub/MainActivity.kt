@@ -98,8 +98,16 @@ private fun AulaHubApp(
                 isRunningDiagnostics = isRunningDiagnostics,
                 profileRegistry = profileRegistry,
                 s75UsbState = s75UsbState,
-                onConnectS75Usb = { scope.launch { s75UsbManager.connect(devices) } },
-                onDisconnectS75Usb = { scope.launch { s75UsbManager.disconnect(devices) } },
+                onConnectS75Usb = {
+                    scope.launch {
+                        s75UsbManager.connect(rootHidService.registry.devices.value)
+                    }
+                },
+                onDisconnectS75Usb = {
+                    scope.launch {
+                        s75UsbManager.disconnect(rootHidService.registry.devices.value)
+                    }
+                },
                 onRefresh = { scope.launch { rootHidService.enumerateDevices() } },
                 onRunRootDiagnostics = {
                     scope.launch {
@@ -175,6 +183,19 @@ private fun AulaHubApp(
         AppScreen.OfficialHub -> {
             OfficialHubScreen(
                 transport = rootHidService,
+                s75UsbState = s75UsbState,
+                onRouteS75UsbToNative = { selected ->
+                    scope.launch {
+                        // Always use the authoritative current registry list; never reinsert stale snapshots.
+                        val currentDevices = rootHidService.registry.devices.value
+                        s75UsbManager.connectDevice(selected.deviceId, currentDevices)
+                    }
+                },
+                onDisconnectS75Usb = {
+                    scope.launch {
+                        s75UsbManager.disconnect(rootHidService.registry.devices.value)
+                    }
+                },
                 onBack = { currentScreen = AppScreen.Home }
             )
         }

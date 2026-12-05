@@ -65,9 +65,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.text.font.FontFamily
 import com.aula.hub.bridge.WebHidBridge
 import com.aula.hub.hidraw.HidrawDeviceInfo
 import com.aula.hub.hidraw.RootHidTransport
+import com.aula.hub.s75pro.S75ProUsbConnectionStatus
+import com.aula.hub.s75pro.S75ProUsbConnectionUiState
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
@@ -122,10 +125,14 @@ private const val TAG = "OfficialHubScreen"
 @Composable
 fun OfficialHubScreen(
     transport: RootHidTransport,
+    s75UsbState: S75ProUsbConnectionUiState = S75ProUsbConnectionUiState(),
+    onRouteS75UsbToNative: (HidrawDeviceInfo) -> Unit = {},
+    onDisconnectS75Usb: () -> Unit = {},
     onBack: () -> Unit
 ) {
     var pickerCandidates by remember { mutableStateOf<List<HidrawDeviceInfo>?>(null) }
     var pickerCallback by remember { mutableStateOf<((List<HidrawDeviceInfo>) -> Unit)?>(null) }
+    var showNativeS75Panel by remember { mutableStateOf(false) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var webViewGeneration by remember { mutableIntStateOf(0) }
@@ -662,9 +669,20 @@ fun OfficialHubScreen(
                         candidates.forEach { dev ->
                             OutlinedButton(
                                 onClick = {
-                                    pickerCallback?.invoke(listOf(dev))
-                                    pickerCandidates = null
-                                    pickerCallback = null
+                                    when (val decision = OfficialHubPickerRouter.decide(dev)) {
+                                        is OfficialHubPickerDecision.RouteToNativeS75Usb -> {
+                                            pickerCallback?.invoke(emptyList())
+                                            pickerCandidates = null
+                                            pickerCallback = null
+                                            showNativeS75Panel = true
+                                            onRouteS75UsbToNative(decision.device)
+                                        }
+                                        is OfficialHubPickerDecision.PassThroughToWebHid -> {
+                                            pickerCallback?.invoke(listOf(decision.device))
+                                            pickerCandidates = null
+                                            pickerCallback = null
+                                        }
+                                    }
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -687,6 +705,93 @@ fun OfficialHubScreen(
                     }
                 ) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showNativeS75Panel) {
+        AlertDialog(
+            onDismissRequest = {
+                showNativeS75Panel = false
+                onDisconnectS75Usb()
+            },
+            title = { Text("Native S75 Pro USB Connection") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "hub.aulacn.com does not recognize AULA S75 Pro in its web catalog. Using native Root HIDRAW connection.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "State: ${s75UsbState.status}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (s75UsbState.status == S75ProUsbConnectionStatus.OPENING ||
+                        s75UsbState.status == S75ProUsbConnectionStatus.READING_FEATURE
+                    ) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    s75UsbState.selectedDevice?.let { dev ->
+                        Text(
+                            text = "AULA S75 Pro • ${dev.vidHex}:${dev.pidHex} • ${dev.nodePath} • IF #${dev.interfaceNumber ?: "?"}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            text = "DeviceId: ${dev.deviceId}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    if (s75UsbState.ambiguousCandidates.isNotEmpty()) {
+                        Text(
+                            text = "Ambiguous interfaces: " +
+                                s75UsbState.ambiguousCandidates.joinToString { "${it.nodePath} (IF #${it.interfaceNumber ?: "?"})" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    s75UsbState.decodedStatusSummary?.let { summary ->
+                        Text(
+                            text = "Feature(0): $summary (${s75UsbState.actualResponseLength ?: 0}B)",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    s75UsbState.errorMessage?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                val selected = s75UsbState.selectedDevice
+                if (s75UsbState.status == S75ProUsbConnectionStatus.CONNECTED) {
+                    OutlinedButton(onClick = onDisconnectS75Usb) {
+                        Text("Disconnect")
+                    }
+                } else if (selected != null &&
+                    (s75UsbState.status == S75ProUsbConnectionStatus.DISCOVERED ||
+                        s75UsbState.status == S75ProUsbConnectionStatus.ERROR)
+                ) {
+                    Button(onClick = { onRouteS75UsbToNative(selected) }) {
+                        Text("Retry")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showNativeS75Panel = false
+                        onDisconnectS75Usb()
+                    }
+                ) {
+                    Text("Back to Official Hub")
                 }
             }
         )
