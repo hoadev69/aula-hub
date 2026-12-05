@@ -218,6 +218,7 @@ class S75ProReadOnlyProbeTest {
     fun `probe closes HIDRAW session when probe itself opened it even on timeout or failure`() = runBlocking {
         var openCalls = 0
         var closeCalls = 0
+        val inputFlow = MutableSharedFlow<HidInputReportEvent>()
         val fake = object : RootHidTransport {
             override val connectionEvents: Flow<Pair<HidrawDeviceInfo, Boolean>> = emptyFlow()
             override suspend fun enumerateDevices(): Result<List<HidrawDeviceInfo>> = Result.success(emptyList())
@@ -229,7 +230,7 @@ class S75ProReadOnlyProbeTest {
             override suspend fun sendFeatureReport(deviceId: String, reportId: Int, data: ByteArray): Result<Int> = Result.success(0)
             override suspend fun receiveFeatureReport(deviceId: String, reportId: Int): Result<ByteArray> =
                 Result.failure(IllegalStateException("EPIPE"))
-            override fun observeInputReports(deviceId: String): Flow<HidInputReportEvent> = emptyFlow()
+            override fun observeInputReports(deviceId: String): Flow<HidInputReportEvent> = inputFlow
         }
 
         val runner = S75ProReadOnlyProbeRunner()
