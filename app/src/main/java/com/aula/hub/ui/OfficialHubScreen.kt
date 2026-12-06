@@ -33,6 +33,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -54,6 +55,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.aula.hub.bridge.WebHidBridge
 import com.aula.hub.hidraw.HidrawDeviceInfo
 import com.aula.hub.hidraw.RootHidTransport
+import com.aula.hub.s75pro.S75ProDeviceSelector
 import com.aula.hub.s75pro.S75ProUsbConnectionStatus
 import com.aula.hub.s75pro.S75ProUsbConnectionUiState
 import kotlin.math.roundToInt
@@ -146,6 +148,7 @@ fun OfficialHubScreen(
     s75UsbState: S75ProUsbConnectionUiState = S75ProUsbConnectionUiState(),
     onRouteS75UsbToNative: (HidrawDeviceInfo) -> Unit = {},
     onDisconnectS75Usb: () -> Unit = {},
+    onOpenHidrawInspector: () -> Unit = {},
     onBack: () -> Unit = {}
 ) {
     var pickerCandidates by remember { mutableStateOf<List<HidrawDeviceInfo>?>(null) }
@@ -170,12 +173,18 @@ fun OfficialHubScreen(
         WebHidBridge(
             transport = transport,
             onRequestDevicePicker = { candidates, onSelected ->
-                val onlyS75Usb = candidates.size == 1 &&
-                    OfficialHubPickerRouter.decide(candidates.first()) is OfficialHubPickerDecision.RouteToNativeS75Usb
-                if (onlyS75Usb) {
+                val nativeS75Candidates = candidates.filter {
+                    OfficialHubPickerRouter.decide(it) is OfficialHubPickerDecision.RouteToNativeS75Usb
+                }
+                val onlyS75UsbDevice = nativeS75Candidates.size == 1 &&
+                    candidates.all {
+                        it.vendorId == S75ProDeviceSelector.USB_VID &&
+                            it.productId == S75ProDeviceSelector.USB_PID
+                    }
+                if (onlyS75UsbDevice) {
                     onSelected(emptyList())
                     showNativeS75Panel = true
-                    onRouteS75UsbToNative(candidates.first())
+                    onRouteS75UsbToNative(nativeS75Candidates.first())
                 } else {
                     pickerCandidates = candidates
                     pickerCallback = onSelected
@@ -423,6 +432,15 @@ fun OfficialHubScreen(
                         .padding(top = 12.dp)
                 )
             }
+
+            FilledTonalButton(
+                onClick = onOpenHidrawInspector,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 12.dp, bottom = 12.dp)
+            ) {
+                Text("HIDRAW Inspector")
+            }
         }
     }
 
@@ -437,6 +455,13 @@ fun OfficialHubScreen(
             title = { Text("Chọn thiết bị AULA") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (candidates.any(OfficialHubPickerRouter::isSharedModelAmbiguousVidPid)) {
+                        Text(
+                            text = "Lưu ý: Thiết bị dùng VID:PID chung (05AC:024F / 0C45:800A) có thể bị hub.aulacn.com nhận nhầm model nếu không chọn đúng interface.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     if (candidates.isEmpty()) {
                         Text("Không tìm thấy thiết bị tương thích.")
                     } else {
@@ -466,6 +491,18 @@ fun OfficialHubScreen(
                             }
                         }
                     }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pickerCallback?.invoke(emptyList())
+                        pickerCandidates = null
+                        pickerCallback = null
+                        onOpenHidrawInspector()
+                    }
+                ) {
+                    Text("HIDRAW Inspector")
                 }
             },
             confirmButton = {

@@ -3,6 +3,8 @@ package com.aula.hub.bridge
 import com.aula.hub.hidraw.HidCollectionNode
 import com.aula.hub.hidraw.HidInputReportEvent
 import com.aula.hub.hidraw.HidParsedDescriptor
+import com.aula.hub.hidraw.HidReportSummary
+import com.aula.hub.hidraw.HidReportType
 import com.aula.hub.hidraw.HidrawDeviceInfo
 import com.aula.hub.hidraw.RootHidTransport
 import kotlinx.coroutines.Dispatchers
@@ -11,7 +13,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -174,5 +179,104 @@ class WebHidBridgeTest {
         )
 
         assertEquals("AULA S75 Pro", WebHidBridge.resolveWebHidProductName(device))
+    }
+
+    @Test
+    fun `requestDevice does not auto-authorize when S75 Pro USB config or shared VID PID is present`() {
+        runBlocking {
+            val s75Boot = HidrawDeviceInfo(
+                deviceId = "s75-if0",
+                nodeName = "hidraw9",
+                nodePath = "/dev/hidraw9",
+                busType = 0x03,
+                vendorId = 0x0C45,
+                productId = 0x800A,
+                hidName = "AULA-S75Pro",
+                usbProductName = "AULA-S75Pro",
+                hidPhys = "usb-1/input0",
+                interfaceNumber = 0,
+                sysfsPath = "/sys/class/hidraw/hidraw9",
+                parsedDescriptor = HidParsedDescriptor(
+                    rawBytes = ByteArray(0),
+                    collections = listOf(HidCollectionNode(0x01, 0x0001, 0x0006, emptyList(), emptyList())),
+                    reportSummaries = emptyList(),
+                    warnings = emptyList()
+                )
+            )
+            val s75Config = HidrawDeviceInfo(
+                deviceId = "s75-if3",
+                nodeName = "hidraw12",
+                nodePath = "/dev/hidraw12",
+                busType = 0x03,
+                vendorId = 0x0C45,
+                productId = 0x800A,
+                hidName = "AULA-S75Pro",
+                usbProductName = "AULA-S75Pro",
+                hidPhys = "usb-1/input3",
+                interfaceNumber = 3,
+                sysfsPath = "/sys/class/hidraw/hidraw12",
+                parsedDescriptor = HidParsedDescriptor(
+                    rawBytes = ByteArray(0),
+                    collections = listOf(HidCollectionNode(0x01, 0xFF13, 0x0001, emptyList(), emptyList())),
+                    reportSummaries = listOf(HidReportSummary(HidReportType.FEATURE, 0, 512L, emptyList())),
+                    warnings = emptyList()
+                )
+            )
+            val v9ProPlus = HidrawDeviceInfo(
+                deviceId = "v9-if1",
+                nodeName = "hidraw1",
+                nodePath = "/dev/hidraw1",
+                busType = 0x03,
+                vendorId = 0x320F,
+                productId = 0x22BA,
+                hidName = "AULA V9 Pro+",
+                usbProductName = "AULA V9 Pro+",
+                hidPhys = "usb-2/input1",
+                interfaceNumber = 1,
+                sysfsPath = "/sys/class/hidraw/hidraw1",
+                parsedDescriptor = HidParsedDescriptor(
+                    rawBytes = ByteArray(0),
+                    collections = listOf(HidCollectionNode(0x01, 0xFF1C, 0x0092, emptyList(), emptyList())),
+                    reportSummaries = emptyList(),
+                    warnings = emptyList()
+                )
+            )
+
+            var enumerated = listOf(s75Boot, s75Config)
+            val transport = object : RootHidTransport {
+                override val connectionEvents: Flow<Pair<HidrawDeviceInfo, Boolean>> = MutableSharedFlow()
+                override suspend fun enumerateDevices(): Result<List<HidrawDeviceInfo>> = Result.success(enumerated)
+                override suspend fun getDeviceInfo(deviceId: String): Result<HidrawDeviceInfo> = Result.failure(UnsupportedOperationException())
+                override suspend fun getReportDescriptor(deviceId: String): Result<HidParsedDescriptor> = Result.failure(UnsupportedOperationException())
+                override suspend fun open(deviceId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun close(deviceId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun sendReport(deviceId: String, reportId: Int, data: ByteArray): Result<Int> = Result.success(data.size)
+                override suspend fun sendFeatureReport(deviceId: String, reportId: Int, data: ByteArray): Result<Int> = Result.success(data.size)
+                override suspend fun receiveFeatureReport(deviceId: String, reportId: Int): Result<ByteArray> = Result.success(ByteArray(0))
+                override fun observeInputReports(deviceId: String): Flow<HidInputReportEvent> = emptyFlow()
+            }
+
+            var pickerCalled = false
+            val bridge = WebHidBridge(
+                transport = transport,
+                onRequestDevicePicker = { candidates, cb ->
+                    pickerCalled = true
+                    cb(emptyList())
+                },
+                mainDispatcher = Dispatchers.Unconfined,
+                autoAuthorize = true
+            )
+
+            val usbRes = bridge.handleRequestDevice(JSONObject().put("filters", JSONArray()))
+            assertTrue(pickerCalled)
+            assertEquals(0, usbRes.getJSONArray("devices").length())
+
+            // V9 Pro+ continues to auto-authorize without picker
+            pickerCalled = false
+            enumerated = listOf(v9ProPlus)
+            val v9Res = bridge.handleRequestDevice(JSONObject().put("filters", JSONArray()))
+            assertFalse(pickerCalled)
+            assertEquals(1, v9Res.getJSONArray("devices").length())
+        }
     }
 }

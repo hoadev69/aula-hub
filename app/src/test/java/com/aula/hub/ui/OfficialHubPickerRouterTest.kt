@@ -86,6 +86,19 @@ class OfficialHubPickerRouterTest {
     }
 
     @Test
+    fun `isSharedModelAmbiguousVidPid flags shared AULA VID PIDs but not V9 Pro Plus`() {
+        val dongle = device("d1", 0x05AC, 0x024F, "2.4G Dongle", 3, 0xFF60, 0x0061, inputBytes = 32, outputBytes = 32)
+        val dongleAlt = device("d2", 0x0C45, 0xFEFE, "2.4G Dongle", 3, 0xFF60, 0x0061, inputBytes = 32, outputBytes = 32)
+        val usbBoot = device("u0", 0x0C45, 0x800A, "AULA-S75Pro", 0, 0x0001, 0x0006, inputBytes = 8)
+        val v9 = device("v9", 0x320F, 0x22BA, "AULA V9 Pro+", 1, 0xFF1C, 0x0092, inputBytes = 64, outputBytes = 64)
+
+        assertTrue(OfficialHubPickerRouter.isSharedModelAmbiguousVidPid(dongle))
+        assertTrue(OfficialHubPickerRouter.isSharedModelAmbiguousVidPid(dongleAlt))
+        assertTrue(OfficialHubPickerRouter.isSharedModelAmbiguousVidPid(usbBoot))
+        assertTrue(!OfficialHubPickerRouter.isSharedModelAmbiguousVidPid(v9))
+    }
+
+    @Test
     fun `native handoff preserves exact deviceId and cleans up cleanly on repeated connect and leave`() = runBlocking {
         val s75Config = device(
             deviceId = "exact-s75-usb-id",

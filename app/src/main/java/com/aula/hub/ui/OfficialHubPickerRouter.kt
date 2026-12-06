@@ -21,4 +21,14 @@ object OfficialHubPickerRouter {
         } else {
             OfficialHubPickerDecision.PassThroughToWebHid(device)
         }
+
+    /**
+     * Returns true when [device] uses a shared Sonix/dongle VID:PID that spans multiple AULA models
+     * (e.g., S75 Pro, L99, F75 Max/S75 Max) and therefore must not be auto-authorized blindly
+     * to hub.aulacn.com without explicit user selection.
+     */
+    fun isSharedModelAmbiguousVidPid(device: HidrawDeviceInfo): Boolean =
+        (device.vendorId == S75ProDeviceSelector.DONGLE_VID && device.productId == S75ProDeviceSelector.DONGLE_PID) ||
+            (device.vendorId == S75ProDeviceSelector.DONGLE_ALT_VID && device.productId == S75ProDeviceSelector.DONGLE_ALT_PID) ||
+            (device.vendorId == S75ProDeviceSelector.USB_VID && device.productId == S75ProDeviceSelector.USB_PID)
 }

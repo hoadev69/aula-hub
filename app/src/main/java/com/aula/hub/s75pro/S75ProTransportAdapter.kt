@@ -1,5 +1,6 @@
 package com.aula.hub.s75pro
 
+import com.aula.hub.hidraw.HidCollectionNode
 import com.aula.hub.hidraw.HidReportType
 import com.aula.hub.hidraw.HidrawDeviceInfo
 import com.aula.hub.hidraw.RootHidTransport
@@ -44,10 +45,29 @@ object S75ProDeviceSelector {
     const val DONGLE_CONFIG_USAGE_PAGE = 0xFF60
     const val DONGLE_CONFIG_USAGE = 0x0061
 
+    private fun flattenCollections(nodes: List<HidCollectionNode>): List<HidCollectionNode> {
+        if (nodes.isEmpty()) return emptyList()
+        val out = mutableListOf<HidCollectionNode>()
+        for (node in nodes) {
+            out += node
+            if (node.children.isNotEmpty()) {
+                out += flattenCollections(node.children)
+            }
+        }
+        return out
+    }
+
+    private fun hasCollectionRecursive(
+        nodes: List<HidCollectionNode>,
+        predicate: (HidCollectionNode) -> Boolean
+    ): Boolean = nodes.any { node ->
+        predicate(node) || hasCollectionRecursive(node.children, predicate)
+    }
+
     fun isUsbConfigCandidate(device: HidrawDeviceInfo): Boolean {
         if (device.vendorId != USB_VID || device.productId != USB_PID) return false
         val desc = device.parsedDescriptor ?: return false
-        val hasVendorCollection = desc.collections.any {
+        val hasVendorCollection = hasCollectionRecursive(desc.collections) {
             it.usagePage == USB_CONFIG_USAGE_PAGE && it.usage == USB_CONFIG_USAGE
         }
         val has64ByteFeatureZero = desc.expectedReportBytes(HidReportType.FEATURE, 0) == Aula04Protocol.USB_REPORT_SIZE
@@ -57,7 +77,7 @@ object S75ProDeviceSelector {
     fun isUsbScreenCandidate(device: HidrawDeviceInfo): Boolean {
         if (device.vendorId != USB_VID || device.productId != USB_PID) return false
         val desc = device.parsedDescriptor ?: return false
-        val hasScreenCollection = desc.collections.any {
+        val hasScreenCollection = hasCollectionRecursive(desc.collections) {
             it.usagePage == USB_SCREEN_USAGE_PAGE && it.usage == USB_SCREEN_USAGE
         }
         val outLen = desc.expectedReportBytes(HidReportType.OUTPUT, 0) ?: 0
@@ -69,12 +89,52 @@ object S75ProDeviceSelector {
             (device.vendorId == DONGLE_ALT_VID && device.productId == DONGLE_ALT_PID)
         if (!isDongleIds) return false
         val desc = device.parsedDescriptor ?: return false
-        val hasVendorCollection = desc.collections.any {
+        val hasVendorCollection = hasCollectionRecursive(desc.collections) {
             it.usagePage == DONGLE_CONFIG_USAGE_PAGE && it.usage == DONGLE_CONFIG_USAGE
         }
         val has32ByteInput = desc.expectedReportBytes(HidReportType.INPUT, 0) == Aula04Protocol.DONGLE_REPORT_SIZE
         val has32ByteOutput = desc.expectedReportBytes(HidReportType.OUTPUT, 0) == Aula04Protocol.DONGLE_REPORT_SIZE
         return hasVendorCollection && has32ByteInput && has32ByteOutput
+    }
+
+    /**
+     * Explains why [device] matches or fails S75 Pro USB Config matching, including
+     * nested collections and report sizes, for comparison against HIDRAW Inspector.
+     */
+    fun describeUsbConfigMatchDiagnostics(device: HidrawDeviceInfo): String {
+        val reasons = mutableListOf<String>()
+        if (device.vendorId != USB_VID || device.productId != USB_PID) {
+            reasons += "VID:PID=${device.vidHex}:${device.pidHex} (expected 0x0C45:0x800A)"
+        }
+        val desc = device.parsedDescriptor
+        if (desc == null) {
+            reasons += "parsedDescriptor=null (${device.descriptorError ?: "missing"})"
+            return "No match: ${reasons.joinToString("; ")}"
+        }
+        val allCollections = flattenCollections(desc.collections)
+        val colList = if (allCollections.isEmpty()) {
+            "none"
+        } else {
+            allCollections.joinToString(",") { "0x%04X:0x%04X".format(it.usagePage, it.usage) }
+        }
+        val hasVendorCollection = allCollections.any {
+            it.usagePage == USB_CONFIG_USAGE_PAGE && it.usage == USB_CONFIG_USAGE
+        }
+        if (!hasVendorCollection) {
+            reasons += "collections=[$colList] missing 0xFF13:0x0001"
+        }
+        val feature0Bytes = desc.expectedReportBytes(HidReportType.FEATURE, 0)
+        if (feature0Bytes != Aula04Protocol.USB_REPORT_SIZE) {
+            val summaries = desc.reportSummaries.joinToString(",") {
+                "${it.reportType}(id=0x%02X,${it.totalBytes}B)".format(it.reportId)
+            }.ifEmpty { "none" }
+            reasons += "Feature(0)=${feature0Bytes ?: "missing"}B (expected 64B; reports=[$summaries])"
+        }
+        return if (reasons.isEmpty()) {
+            "Matched S75 Pro USB Config (0x0C45:0x800A, collections=[$colList], Feature(0)=64B)"
+        } else {
+            "No match: ${reasons.joinToString("; ")}"
+        }
     }
 
     fun selectUsbConfigDevice(devices: List<HidrawDeviceInfo>): HidrawDeviceInfo? =

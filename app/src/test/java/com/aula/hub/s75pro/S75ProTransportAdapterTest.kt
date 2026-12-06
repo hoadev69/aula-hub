@@ -1,8 +1,11 @@
 package com.aula.hub.s75pro
 
+import com.aula.hub.hidraw.HidCollectionNode
 import com.aula.hub.hidraw.HidInputReportEvent
 import com.aula.hub.hidraw.HidParsedDescriptor
 import com.aula.hub.hidraw.HidReportDescriptorParser
+import com.aula.hub.hidraw.HidReportSummary
+import com.aula.hub.hidraw.HidReportType
 import com.aula.hub.hidraw.HidrawDeviceInfo
 import com.aula.hub.hidraw.HidrawSysfsParser
 import com.aula.hub.hidraw.RootHidTransport
@@ -166,5 +169,71 @@ class S75ProTransportAdapterTest {
             runBlocking { usbAdapter.sendFeatureReport(0, ByteArray(32)) }
         }
         }
+    }
+
+    @Test
+    fun `isUsbConfigCandidate matches nested 0xFF13 collection and diagnostics explain mismatches`() {
+        val nested = HidrawDeviceInfo(
+            deviceId = "nested-usb",
+            nodeName = "hidraw12",
+            nodePath = "/dev/hidraw12",
+            busType = 0x03,
+            vendorId = 0x0C45,
+            productId = 0x800A,
+            hidName = "AULA-S75Pro",
+            usbProductName = "AULA-S75Pro",
+            hidPhys = "usb-test/input3",
+            interfaceNumber = 3,
+            sysfsPath = "/sys/class/hidraw/hidraw12",
+            parsedDescriptor = HidParsedDescriptor(
+                rawBytes = ByteArray(0),
+                collections = listOf(
+                    HidCollectionNode(
+                        collectionType = 0x01,
+                        usagePage = 0x0001,
+                        usage = 0x0006,
+                        children = listOf(
+                            HidCollectionNode(
+                                collectionType = 0x02,
+                                usagePage = 0xFF13,
+                                usage = 0x0001,
+                                children = emptyList(),
+                                reports = emptyList()
+                            )
+                        ),
+                        reports = emptyList()
+                    )
+                ),
+                reportSummaries = listOf(
+                    HidReportSummary(
+                        reportType = HidReportType.FEATURE,
+                        reportId = 0,
+                        totalBits = 512L,
+                        fields = emptyList()
+                    )
+                ),
+                warnings = emptyList()
+            )
+        )
+
+        assertEquals(true, S75ProDeviceSelector.isUsbConfigCandidate(nested))
+        val okDiag = S75ProDeviceSelector.describeUsbConfigMatchDiagnostics(nested)
+        assertEquals(true, okDiag.startsWith("Matched S75 Pro USB Config"))
+
+        val wrongSize = nested.copy(
+            parsedDescriptor = nested.parsedDescriptor!!.copy(
+                reportSummaries = listOf(
+                    HidReportSummary(
+                        reportType = HidReportType.FEATURE,
+                        reportId = 0,
+                        totalBits = 256L,
+                        fields = emptyList()
+                    )
+                )
+            )
+        )
+        assertEquals(false, S75ProDeviceSelector.isUsbConfigCandidate(wrongSize))
+        val failDiag = S75ProDeviceSelector.describeUsbConfigMatchDiagnostics(wrongSize)
+        assertEquals(true, failDiag.contains("Feature(0)=32B (expected 64B"))
     }
 }

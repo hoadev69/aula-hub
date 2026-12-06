@@ -159,6 +159,31 @@ fun HidrawDeviceDetailScreen(
 
             val isS75UsbConfig = S75ProDeviceSelector.isUsbConfigCandidate(device)
             val isS75DongleConfig = S75ProDeviceSelector.isDongleConfigCandidate(device)
+            val isS75SharedIds = (device.vendorId == S75ProDeviceSelector.USB_VID && device.productId == S75ProDeviceSelector.USB_PID) ||
+                (device.vendorId == S75ProDeviceSelector.DONGLE_VID && device.productId == S75ProDeviceSelector.DONGLE_PID) ||
+                (device.vendorId == S75ProDeviceSelector.DONGLE_ALT_VID && device.productId == S75ProDeviceSelector.DONGLE_ALT_PID)
+            if (isS75SharedIds) {
+                item {
+                    Card(
+                        modifier = Modifier.widthIn(max = 840.dp).fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "S75 Pro USB Selector Diagnostics",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = S75ProDeviceSelector.describeUsbConfigMatchDiagnostics(device),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+            }
             if (transport != null && (isS75UsbConfig || isS75DongleConfig)) {
                 item {
                     ElevatedCard(modifier = Modifier.widthIn(max = 840.dp).fillMaxWidth()) {

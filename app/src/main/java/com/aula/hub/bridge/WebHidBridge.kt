@@ -44,14 +44,20 @@ data class WebHidFilter(
         if (productId != null && device.productId != productId) return false
         if (usagePage != null || usage != null) {
             val cols = device.parsedDescriptor?.collections.orEmpty()
-            val anyMatch = cols.any { col ->
-                val pageOk = usagePage == null || col.usagePage == usagePage
-                val usageOk = usage == null || col.usage == usage
-                pageOk && usageOk
-            }
+            val anyMatch = hasMatchingCollection(cols, usagePage, usage)
             if (!anyMatch) return false
         }
         return true
+    }
+
+    private fun hasMatchingCollection(
+        nodes: List<HidCollectionNode>,
+        targetUsagePage: Int?,
+        targetUsage: Int?
+    ): Boolean = nodes.any { col ->
+        val pageOk = targetUsagePage == null || col.usagePage == targetUsagePage
+        val usageOk = targetUsage == null || col.usage == targetUsage
+        (pageOk && usageOk) || hasMatchingCollection(col.children, targetUsagePage, targetUsage)
     }
 }
 
@@ -171,7 +177,8 @@ class WebHidBridge(
     }
 
     private fun isAutoAuthorizable(device: HidrawDeviceInfo): Boolean =
-        !S75ProDeviceSelector.isUsbConfigCandidate(device)
+        !S75ProDeviceSelector.isUsbConfigCandidate(device) &&
+            !OfficialHubPickerRouter.isSharedModelAmbiguousVidPid(device)
 
     private suspend fun handleGetDevices(): JSONObject {
         val devices = transport.enumerateDevices().getOrThrow()
@@ -182,7 +189,7 @@ class WebHidBridge(
         return JSONObject().put("devices", JSONArray(authorized.map(::deviceToJson)))
     }
 
-    private suspend fun handleRequestDevice(params: JSONObject): JSONObject {
+    internal suspend fun handleRequestDevice(params: JSONObject): JSONObject {
         val filtersJson = params.optJSONArray("filters") ?: JSONArray()
         val filters = parseFilters(filtersJson)
         val allDevices = transport.enumerateDevices().getOrThrow()
@@ -195,10 +202,14 @@ class WebHidBridge(
         logDiag(buildRequestDeviceDiagnosticLog(filtersJson, filters, allDevices, candidates))
 
         if (autoAuthorize) {
+            val hasNativeS75Usb = candidates.any {
+                OfficialHubPickerRouter.decide(it) is OfficialHubPickerDecision.RouteToNativeS75Usb
+            }
+            val hasAmbiguousSharedVidPid = candidates.any(OfficialHubPickerRouter::isSharedModelAmbiguousVidPid)
             val passThrough = candidates.filter {
                 OfficialHubPickerRouter.decide(it) is OfficialHubPickerDecision.PassThroughToWebHid
             }
-            if (passThrough.isNotEmpty()) {
+            if (!hasNativeS75Usb && !hasAmbiguousSharedVidPid && passThrough.isNotEmpty()) {
                 passThrough.forEach { authorizedIds.add(it.deviceId) }
                 return JSONObject().put("devices", JSONArray(passThrough.map(::deviceToJson)))
             }
