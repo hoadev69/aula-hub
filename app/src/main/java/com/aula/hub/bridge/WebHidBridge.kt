@@ -29,6 +29,11 @@ import org.json.JSONObject
 import com.aula.hub.s75pro.S75ProDeviceSelector
 import com.aula.hub.ui.OfficialHubPickerDecision
 import com.aula.hub.ui.OfficialHubPickerRouter
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -72,11 +77,18 @@ class WebHidBridge(
     private val authorizedIds = ConcurrentHashMap.newKeySet<String>()
     private val openedByBridge = ConcurrentHashMap.newKeySet<String>()
     private val inputJobs = ConcurrentHashMap<String, Job>()
+    private val deviceCache = ConcurrentHashMap<String, HidrawDeviceInfo>()
+    private val dumpedDescriptorIds = ConcurrentHashMap.newKeySet<String>()
     private val detached = AtomicBoolean(false)
     private var connectionJob: Job? = null
+    @Volatile
+    private var captureFile: File? = null
 
     @SuppressLint("RequiresFeature")
     fun attach(webView: WebView) {
+        val dir = webView.context.getExternalFilesDir(null) ?: webView.context.filesDir
+        captureFile = File(dir, "aula_hid_capture.log")
+        logCapture("========== AULA HID CAPTURE START ${isoNow()} ==========")
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(
                 webView,
@@ -100,6 +112,8 @@ class WebHidBridge(
         connectionJob?.cancel()
         connectionJob = scope.launch {
             transport.connectionEvents.collect { (device, connected) ->
+                deviceCache[device.deviceId] = device
+                if (connected) dumpDescriptorOnce(device)
                 if (autoAuthorize && connected && isAutoAuthorizable(device)) {
                     authorizedIds.add(device.deviceId)
                 }
@@ -175,6 +189,10 @@ class WebHidBridge(
 
     private suspend fun handleGetDevices(): JSONObject {
         val devices = transport.enumerateDevices().getOrThrow()
+        devices.forEach {
+            deviceCache[it.deviceId] = it
+            dumpDescriptorOnce(it)
+        }
         if (autoAuthorize) {
             devices.filter(::isAutoAuthorizable).forEach { authorizedIds.add(it.deviceId) }
         }
@@ -186,6 +204,10 @@ class WebHidBridge(
         val filtersJson = params.optJSONArray("filters") ?: JSONArray()
         val filters = parseFilters(filtersJson)
         val allDevices = transport.enumerateDevices().getOrThrow()
+        allDevices.forEach {
+            deviceCache[it.deviceId] = it
+            dumpDescriptorOnce(it)
+        }
         val candidates = if (filters.isEmpty()) {
             allDevices
         } else {
@@ -237,7 +259,13 @@ class WebHidBridge(
     }
 
     private suspend fun handleOpen(webView: WebView, deviceId: String): JSONObject {
+        val dev = deviceCache[deviceId]
+        val ifaceLabel = dev?.interfaceNumber?.let { "if$it" } ?: "if?"
+        logCapture("[${isoNow()}] [$ifaceLabel] [OPEN] deviceId=$deviceId vid=${dev?.vidHex ?: "?"} pid=${dev?.pidHex ?: "?"} node=${dev?.nodePath ?: "?"}")
         openDeviceForBridge(deviceId) { evt ->
+            if (shouldCaptureInputReport(evt.deviceId)) {
+                capturePacket(evt.deviceId, "RX_IN", evt.reportId, evt.data)
+            }
             val payload = JSONObject()
                 .put("deviceId", evt.deviceId)
                 .put("reportId", evt.reportId)
@@ -258,6 +286,7 @@ class WebHidBridge(
         val deviceId = params.getString("deviceId")
         val reportId = params.getInt("reportId")
         val data = Base64.decode(params.optString("dataBase64", ""), Base64.DEFAULT)
+        capturePacket(deviceId, "TX_OUT", reportId, data)
         transport.sendReport(deviceId, reportId, data).getOrThrow()
         return JSONObject()
     }
@@ -266,6 +295,7 @@ class WebHidBridge(
         val deviceId = params.getString("deviceId")
         val reportId = params.getInt("reportId")
         val data = Base64.decode(params.optString("dataBase64", ""), Base64.DEFAULT)
+        capturePacket(deviceId, "TX_FEAT", reportId, data)
         transport.sendFeatureReport(deviceId, reportId, data).getOrThrow()
         return JSONObject()
     }
@@ -274,6 +304,7 @@ class WebHidBridge(
         val deviceId = params.getString("deviceId")
         val reportId = params.getInt("reportId")
         val bytes = transport.receiveFeatureReport(deviceId, reportId).getOrThrow()
+        capturePacket(deviceId, "RX_FEAT", reportId, bytes)
         return JSONObject().put("dataBase64", Base64.encodeToString(bytes, Base64.NO_WRAP))
     }
 
@@ -302,8 +333,58 @@ class WebHidBridge(
         runCatching { Log.d(TAG, message) }
     }
 
+    private fun shouldCaptureInputReport(deviceId: String): Boolean {
+        val dev = deviceCache[deviceId] ?: return true
+        if (dev.interfaceNumber != 0) return true
+        return dev.parsedDescriptor?.collections?.any { it.usagePage >= 0xFF00 } == true
+    }
+
+    private fun dumpDescriptorOnce(device: HidrawDeviceInfo) {
+        if (!dumpedDescriptorIds.add(device.deviceId)) return
+        val iface = device.interfaceNumber?.let { "if$it" } ?: "if?"
+        val cols = device.parsedDescriptor?.collections.orEmpty().joinToString(", ") {
+            "0x%04X:0x%04X".format(it.usagePage, it.usage)
+        }
+        val reports = device.parsedDescriptor?.reportSummaries.orEmpty().joinToString(", ") {
+            "${it.reportType}(id=0x%02X,len=${it.totalBytes}B/${it.totalBits}b)".format(it.reportId)
+        }
+        val rawHex = device.parsedDescriptor?.rawBytes?.joinToString(" ") { "%02X".format(it) }.orEmpty()
+        logCapture(
+            "[${isoNow()}] [$iface] [DESCRIPTOR] deviceId=${device.deviceId} vid=${device.vidHex} pid=${device.pidHex} " +
+                "node=${device.nodePath} hidName=\"${device.hidName}\" usbProduct=\"${device.usbProductName}\" " +
+                "collections=[$cols] reports=[$reports]"
+        )
+        if (rawHex.isNotEmpty()) {
+            logCapture("[${isoNow()}] [$iface] [RAW_DESCRIPTOR] deviceId=${device.deviceId} hex=[$rawHex]")
+        }
+    }
+
+    private fun capturePacket(deviceId: String, dir: String, reportId: Int, data: ByteArray) {
+        val iface = deviceCache[deviceId]?.interfaceNumber?.let { "if$it" } ?: "if?"
+        val hex = data.joinToString(" ") { "%02X".format(it) }
+        logCapture("[${isoNow()}] [$iface] [$dir] [reportId=0x%02X] [len=${data.size}] [$hex]".format(reportId))
+    }
+
+    private fun logCapture(line: String) {
+        runCatching { Log.i(CAPTURE_TAG, line) }
+        val file = captureFile ?: return
+        runCatching {
+            synchronized(captureFileLock) {
+                file.appendText(line + "\n")
+            }
+        }
+    }
+
+    private fun isoNow(): String {
+        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        fmt.timeZone = TimeZone.getTimeZone("UTC")
+        return fmt.format(Date())
+    }
+
     companion object {
         private const val TAG = "WebHidBridge"
+        private const val CAPTURE_TAG = "AULA_HID_CAPTURE"
+        private val captureFileLock = Any()
         private val ALLOWED_ORIGINS = setOf("https://hub.aulacn.com")
 
         internal fun describeDeviceSummary(device: HidrawDeviceInfo): String {
