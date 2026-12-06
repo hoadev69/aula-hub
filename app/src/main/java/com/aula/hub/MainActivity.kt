@@ -122,6 +122,7 @@ private fun AulaHubApp(rootHidService: RootHidService) {
     }
 
     when (val screen = currentScreen) {
+        AppScreen.Home,
         AppScreen.OfficialHub -> {
             OfficialHubScreen(
                 transport = rootHidService,
