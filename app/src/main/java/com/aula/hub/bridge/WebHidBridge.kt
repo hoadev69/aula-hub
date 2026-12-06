@@ -189,17 +189,19 @@ class WebHidBridge(
         return JSONObject().put("devices", JSONArray(authorized.map(::deviceToJson)))
     }
 
-    internal suspend fun handleRequestDevice(params: JSONObject): JSONObject {
-        val filtersJson = params.optJSONArray("filters") ?: JSONArray()
-        val filters = parseFilters(filtersJson)
+    internal suspend fun resolveRequestDevice(
+        filters: List<WebHidFilter>,
+        filtersJson: JSONArray? = null
+    ): List<HidrawDeviceInfo> {
         val allDevices = transport.enumerateDevices().getOrThrow()
         val candidates = if (filters.isEmpty()) {
             allDevices
         } else {
             allDevices.filter { dev -> filters.any { it.matches(dev) } }
         }
-
-        logDiag(buildRequestDeviceDiagnosticLog(filtersJson, filters, allDevices, candidates))
+        if (filtersJson != null) {
+            logDiag(buildRequestDeviceDiagnosticLog(filtersJson, filters, allDevices, candidates))
+        }
 
         if (autoAuthorize) {
             val hasNativeS75Usb = candidates.any {
@@ -211,10 +213,10 @@ class WebHidBridge(
             }
             if (!hasNativeS75Usb && !hasAmbiguousSharedVidPid && passThrough.isNotEmpty()) {
                 passThrough.forEach { authorizedIds.add(it.deviceId) }
-                return JSONObject().put("devices", JSONArray(passThrough.map(::deviceToJson)))
+                return passThrough
             }
             if (candidates.isEmpty()) {
-                return JSONObject().put("devices", JSONArray())
+                return emptyList()
             }
         }
 
@@ -225,7 +227,14 @@ class WebHidBridge(
         }
 
         chosen.forEach { authorizedIds.add(it.deviceId) }
-        return JSONObject().put("devices", JSONArray(chosen.map(::deviceToJson)))
+        return chosen
+    }
+
+    private suspend fun handleRequestDevice(params: JSONObject): JSONObject {
+        val filtersJson = params.optJSONArray("filters") ?: JSONArray()
+        val filters = parseFilters(filtersJson)
+        val selected = resolveRequestDevice(filters, filtersJson)
+        return JSONObject().put("devices", JSONArray(selected.map(::deviceToJson)))
     }
 
     internal suspend fun openDeviceForBridge(

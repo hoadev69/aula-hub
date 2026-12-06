@@ -13,8 +13,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
-import org.json.JSONArray
-import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -267,16 +265,16 @@ class WebHidBridgeTest {
                 autoAuthorize = true
             )
 
-            val usbRes = bridge.handleRequestDevice(JSONObject().put("filters", JSONArray()))
+            val usbRes = bridge.resolveRequestDevice(emptyList())
             assertTrue(pickerCalled)
-            assertEquals(0, usbRes.getJSONArray("devices").length())
+            assertEquals(0, usbRes.size)
 
             // V9 Pro+ continues to auto-authorize without picker
             pickerCalled = false
             enumerated = listOf(v9ProPlus)
-            val v9Res = bridge.handleRequestDevice(JSONObject().put("filters", JSONArray()))
+            val v9Res = bridge.resolveRequestDevice(emptyList())
             assertFalse(pickerCalled)
-            assertEquals(1, v9Res.getJSONArray("devices").length())
+            assertEquals(1, v9Res.size)
         }
     }
 }
