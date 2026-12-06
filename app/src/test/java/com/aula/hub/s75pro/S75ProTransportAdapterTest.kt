@@ -236,4 +236,61 @@ class S75ProTransportAdapterTest {
         val failDiag = S75ProDeviceSelector.describeUsbConfigMatchDiagnostics(wrongSize)
         assertEquals(true, failDiag.contains("Feature(0)=32B (expected 64B"))
     }
+
+    @Test
+    fun `keymap block and USB control sequence send 64B feature reports with BEGIN OP DATA END APPLY`() {
+        runBlocking {
+            val usbDevice = dev(
+                "hidraw12", 0x0C45, 0x800A, 3,
+                "0613ff0901a101150026ff007508954009028102090391020a00ffb102c0",
+                "AULA-S75Pro"
+            )
+            val sentFeatures = mutableListOf<ByteArray>()
+            val fakeTransport = object : RootHidTransport {
+                override val connectionEvents: Flow<Pair<HidrawDeviceInfo, Boolean>> = emptyFlow()
+                override suspend fun enumerateDevices(): Result<List<HidrawDeviceInfo>> = Result.success(emptyList())
+                override suspend fun getDeviceInfo(deviceId: String): Result<HidrawDeviceInfo> = Result.failure(UnsupportedOperationException())
+                override suspend fun getReportDescriptor(deviceId: String): Result<HidParsedDescriptor> = Result.failure(UnsupportedOperationException())
+                override suspend fun open(deviceId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun close(deviceId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun sendReport(deviceId: String, reportId: Int, data: ByteArray): Result<Int> = Result.success(data.size)
+                override suspend fun sendFeatureReport(deviceId: String, reportId: Int, data: ByteArray): Result<Int> {
+                    sentFeatures += data.copyOf()
+                    return Result.success(data.size)
+                }
+                override suspend fun receiveFeatureReport(deviceId: String, reportId: Int): Result<ByteArray> {
+                    val lastOp = sentFeatures.lastOrNull()?.getOrNull(1) ?: 0
+                    val ack = ByteArray(65)
+                    ack[1] = 0x04
+                    ack[2] = lastOp
+                    ack[4] = Aula04Protocol.USB_ACK_OK.toByte()
+                    return Result.success(ack)
+                }
+                override fun observeInputReports(deviceId: String): Flow<HidInputReportEvent> = emptyFlow()
+            }
+
+            val adapter = S75ProUsbFeatureTransport(fakeTransport, usbDevice)
+            val logs = mutableListOf<PacketLogEntry>()
+            adapter.applyLighting(mode = 1, red = 10, green = 20, blue = 30, onLog = { logs += it }).getOrThrow()
+
+            // BEGIN -> LIGHT -> DATA -> END -> APPLY
+            assertEquals(5, sentFeatures.size)
+            assertEquals(Aula04Protocol.UsbOp.BEGIN, sentFeatures[0][1].toInt() and 0xFF)
+            assertEquals(Aula04Protocol.UsbOp.LIGHT, sentFeatures[1][1].toInt() and 0xFF)
+            assertEquals(1, sentFeatures[2][0].toInt() and 0xFF)
+            assertEquals(10, sentFeatures[2][1].toInt() and 0xFF)
+            assertEquals(Aula04Protocol.UsbOp.END, sentFeatures[3][1].toInt() and 0xFF)
+            assertEquals(Aula04Protocol.UsbOp.APPLY, sentFeatures[4][1].toInt() and 0xFF)
+            assertEquals(true, logs.isNotEmpty())
+
+            val keymapBlock = Aula04Protocol.encodeUsbKeymapBlock(
+                mapOf(0x29 to Aula04Protocol.KeyAction.Key(0x2C)) // Esc (idx=1) -> Space (0x2C)
+            )
+            assertEquals(Aula04Protocol.BLOCK_SIZE, keymapBlock.size)
+            assertEquals(0x02, keymapBlock[4].toInt() and 0xFF)
+            assertEquals(0x2C, keymapBlock[6].toInt() and 0xFF)
+            assertEquals(0xAA, keymapBlock[Aula04Protocol.BLOCK_SIZE - 2].toInt() and 0xFF)
+            assertEquals(0x55, keymapBlock[Aula04Protocol.BLOCK_SIZE - 1].toInt() and 0xFF)
+        }
+    }
 }

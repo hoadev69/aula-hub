@@ -7,6 +7,7 @@ import com.aula.hub.hidraw.RootHidTransport
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -160,6 +161,14 @@ sealed interface S75ProTransport {
     suspend fun probeReadOnly(): Result<S75ProProbeResult>
 }
 
+data class PacketLogEntry(
+    val timestampMs: Long,
+    val direction: String,
+    val opName: String,
+    val hex: String,
+    val note: String? = null
+)
+
 class S75ProUsbFeatureTransport(
     private val transport: RootHidTransport,
     override val device: HidrawDeviceInfo
@@ -190,6 +199,289 @@ class S75ProUsbFeatureTransport(
             requestBytes = null,
             responseBytes = raw
         )
+    }
+
+    private suspend fun usbFeature(
+        bytes: ByteArray,
+        readback: Boolean,
+        opLabel: String,
+        onLog: ((PacketLogEntry) -> Unit)? = null
+    ): ByteArray? {
+        delay(Aula04Protocol.CMD_DELAY_MS)
+        onLog?.invoke(
+            PacketLogEntry(
+                timestampMs = System.currentTimeMillis(),
+                direction = "TX",
+                opName = opLabel,
+                hex = Aula04Protocol.toHex(bytes.copyOf(minOf(16, bytes.size)))
+            )
+        )
+        sendFeatureReport(0, bytes).getOrThrow()
+        if (!readback) return null
+
+        delay(Aula04Protocol.CMD_DELAY_MS)
+        var res = getFeatureReport(0).getOrNull()
+        if (res != null) {
+            val ack = runCatching { Aula04Protocol.decodeUsbFeatureResponse(res!!) }.getOrNull()
+            onLog?.invoke(
+                PacketLogEntry(
+                    timestampMs = System.currentTimeMillis(),
+                    direction = "RX",
+                    opName = opLabel,
+                    hex = Aula04Protocol.toHex(res.copyOf(minOf(16, res.size))),
+                    note = ack?.let { "op=0x%02X status=0x%02X".format(it.op, it.status) }
+                )
+            )
+            if (ack != null && ack.op == (bytes[1].toInt() and 0xFF) && ack.isRetryableBusy) {
+                delay(Aula04Protocol.CMD_DELAY_MS)
+                sendFeatureReport(0, bytes).getOrThrow()
+                delay(Aula04Protocol.CMD_DELAY_MS)
+                res = getFeatureReport(0).getOrNull()
+                if (res != null) {
+                    val retryAck = runCatching { Aula04Protocol.decodeUsbFeatureResponse(res) }.getOrNull()
+                    onLog?.invoke(
+                        PacketLogEntry(
+                            timestampMs = System.currentTimeMillis(),
+                            direction = "RX",
+                            opName = "$opLabel (retry)",
+                            hex = Aula04Protocol.toHex(res.copyOf(minOf(16, res.size))),
+                            note = retryAck?.let { "op=0x%02X status=0x%02X".format(it.op, it.status) }
+                        )
+                    )
+                }
+            }
+        }
+        return res
+    }
+
+    private suspend fun usbCmd(
+        op: Int,
+        b2: Int = 0,
+        count: Int = 0,
+        readback: Boolean = true,
+        onLog: ((PacketLogEntry) -> Unit)? = null
+    ): ByteArray? = usbFeature(
+        bytes = Aula04Protocol.encodeUsbCommand(op, b2, count),
+        readback = readback,
+        opLabel = Aula04Protocol.UsbOp.nameOf(op),
+        onLog = onLog
+    )
+
+    private suspend fun usbSendBlockChunks(
+        data: ByteArray,
+        opLabel: String,
+        onLog: ((PacketLogEntry) -> Unit)? = null
+    ) {
+        delay(Aula04Protocol.CMD_DELAY_MS)
+        var offset = 0
+        var chunkIdx = 0
+        while (offset < data.size) {
+            val end = (offset + Aula04Protocol.USB_REPORT_SIZE).coerceAtMost(data.size)
+            val chunk = data.copyOfRange(offset, end).copyOf(Aula04Protocol.USB_REPORT_SIZE)
+            var lastErr: Throwable? = null
+            var sentOk = false
+            for (tries in 0..5) {
+                val res = sendFeatureReport(0, chunk)
+                if (res.isSuccess) {
+                    sentOk = true
+                    break
+                }
+                lastErr = res.exceptionOrNull()
+                delay(Aula04Protocol.CMD_DELAY_MS)
+            }
+            if (!sentOk) {
+                throw IllegalStateException(
+                    "Failed sending $opLabel chunk #$chunkIdx at offset $offset: ${lastErr?.message}",
+                    lastErr
+                )
+            }
+            if (chunkIdx == 0 || end >= data.size) {
+                onLog?.invoke(
+                    PacketLogEntry(
+                        timestampMs = System.currentTimeMillis(),
+                        direction = "TX",
+                        opName = "$opLabel#$chunkIdx",
+                        hex = Aula04Protocol.toHex(chunk.copyOf(minOf(16, chunk.size)))
+                    )
+                )
+            }
+            delay(Aula04Protocol.CMD_DELAY_MS)
+            offset = end
+            chunkIdx++
+        }
+    }
+
+    suspend fun usbWrite(
+        op: Int,
+        payload: ByteArray,
+        b2: Int = 0,
+        apply: Boolean = true,
+        onLog: ((PacketLogEntry) -> Unit)? = null
+    ): Result<Unit> = runCatching {
+        val opLabel = Aula04Protocol.UsbOp.nameOf(op)
+        usbCmd(Aula04Protocol.UsbOp.BEGIN, onLog = onLog)
+        usbCmd(op, b2 = b2, count = 1, onLog = onLog)
+        usbFeature(payload, readback = false, opLabel = "$opLabel DATA", onLog = onLog)
+        usbCmd(Aula04Protocol.UsbOp.END, onLog = onLog)
+        if (apply) {
+            usbCmd(Aula04Protocol.UsbOp.APPLY, readback = false, onLog = onLog)
+        }
+    }
+
+    suspend fun usbWriteSettings(
+        payload: ByteArray,
+        onLog: ((PacketLogEntry) -> Unit)? = null
+    ): Result<Unit> = runCatching {
+        usbCmd(Aula04Protocol.UsbOp.BEGIN, onLog = onLog)
+        usbCmd(Aula04Protocol.UsbOp.SETTINGS, b2 = 1, count = 1, onLog = onLog)
+        usbFeature(payload, readback = false, opLabel = "SETTINGS DATA", onLog = onLog)
+        usbCmd(Aula04Protocol.UsbOp.END, onLog = onLog)
+    }
+
+    suspend fun usbBlock(
+        op: Int,
+        block: ByteArray,
+        onLog: ((PacketLogEntry) -> Unit)? = null
+    ): Result<Unit> = runCatching {
+        val opLabel = Aula04Protocol.UsbOp.nameOf(op)
+        val packets = (block.size + Aula04Protocol.USB_REPORT_SIZE - 1) / Aula04Protocol.USB_REPORT_SIZE
+        usbCmd(Aula04Protocol.UsbOp.BEGIN, onLog = onLog)
+        usbCmd(op, b2 = 0, count = packets, onLog = onLog)
+        usbSendBlockChunks(block, opLabel, onLog = onLog)
+        usbCmd(Aula04Protocol.UsbOp.END, onLog = onLog)
+        usbCmd(Aula04Protocol.UsbOp.APPLY, onLog = onLog)
+    }
+
+    suspend fun applyLighting(
+        mode: Int,
+        red: Int = 255,
+        green: Int = 255,
+        blue: Int = 255,
+        colorful: Boolean = false,
+        brightness: Int = 5,
+        speed: Int = 3,
+        direction: Int = 0,
+        onLog: ((PacketLogEntry) -> Unit)? = null
+    ): Result<Unit> {
+        val payload = Aula04Protocol.encodeUsbLightPayload(
+            mode = mode,
+            red = red,
+            green = green,
+            blue = blue,
+            colorful = colorful,
+            brightness = brightness,
+            speed = speed,
+            direction = direction
+        )
+        return usbWrite(Aula04Protocol.UsbOp.LIGHT, payload, onLog = onLog)
+    }
+
+    suspend fun applyBarLight(
+        mode: Int,
+        onLog: ((PacketLogEntry) -> Unit)? = null
+    ): Result<Unit> {
+        val payload = Aula04Protocol.encodeUsbBarPayload(mode)
+        return usbWrite(Aula04Protocol.UsbOp.LIGHT, payload, onLog = onLog)
+    }
+
+    suspend fun applyKeymap(
+        isFnLayer: Boolean,
+        actions: Map<Int, Aula04Protocol.KeyAction>,
+        onLog: ((PacketLogEntry) -> Unit)? = null
+    ): Result<Unit> {
+        val op = if (isFnLayer) Aula04Protocol.UsbOp.KEYMAP_FN else Aula04Protocol.UsbOp.KEYMAP
+        val block = Aula04Protocol.encodeUsbKeymapBlock(actions)
+        return usbBlock(op, block, onLog = onLog)
+    }
+
+    suspend fun resetMacrosAndKeymaps(
+        onLog: ((PacketLogEntry) -> Unit)? = null
+    ): Result<Unit> = runCatching {
+        val (macroData, macroPackets) = Aula04Protocol.encodeEmptyMacroBlock()
+        usbCmd(Aula04Protocol.UsbOp.MACRO_BEGIN, onLog = onLog)
+        usbCmd(Aula04Protocol.UsbOp.MACRO, count = macroPackets, onLog = onLog)
+        usbSendBlockChunks(macroData, "MACRO", onLog = onLog)
+        val emptyKeymap = Aula04Protocol.encodeUsbKeymapBlock(emptyMap())
+        usbBlock(Aula04Protocol.UsbOp.KEYMAP, emptyKeymap, onLog = onLog).getOrThrow()
+        usbBlock(Aula04Protocol.UsbOp.KEYMAP_FN, emptyKeymap, onLog = onLog).getOrThrow()
+    }
+
+    suspend fun applySettings(
+        winLock: Boolean = false,
+        altF4: Boolean = false,
+        altTab: Boolean = false,
+        fnSwitch: Int = 0,
+        sleep: Int = 0,
+        response: Int = 1,
+        onLog: ((PacketLogEntry) -> Unit)? = null
+    ): Result<Unit> {
+        val payload = Aula04Protocol.encodeUsbSettingsPayload(
+            winLock = winLock,
+            altF4 = altF4,
+            altTab = altTab,
+            fnSwitch = fnSwitch,
+            sleep = sleep,
+            response = response
+        )
+        return usbWriteSettings(payload, onLog = onLog)
+    }
+
+    suspend fun syncTime(
+        slot: Int = 1,
+        onLog: ((PacketLogEntry) -> Unit)? = null
+    ): Result<Unit> = runCatching {
+        val payload = Aula04Protocol.encodeUsbTimePayloadFromCalendar(slot = slot)
+        usbCmd(Aula04Protocol.UsbOp.BEGIN, onLog = onLog)
+        usbCmd(Aula04Protocol.UsbOp.TIME, b2 = 0, count = 1, onLog = onLog)
+        usbFeature(payload, readback = true, opLabel = "TIME DATA", onLog = onLog)
+        usbCmd(Aula04Protocol.UsbOp.END, onLog = onLog)
+    }
+
+    suspend fun readLivePerKeyBlock(
+        onLog: ((PacketLogEntry) -> Unit)? = null
+    ): Result<ByteArray> = runCatching {
+        val packets = 9
+        val req = Aula04Protocol.encodeUsbCommand(Aula04Protocol.UsbOp.USER_LIGHT_READ, 0, packets)
+        onLog?.invoke(
+            PacketLogEntry(
+                timestampMs = System.currentTimeMillis(),
+                direction = "TX",
+                opName = "USER_LIGHT_READ",
+                hex = Aula04Protocol.toHex(req.copyOf(16))
+            )
+        )
+        sendFeatureReport(0, req).getOrThrow()
+        delay(10L)
+        val ackRaw = getFeatureReport(0).getOrThrow()
+        val ack = Aula04Protocol.decodeUsbFeatureResponse(ackRaw, expectedOp = Aula04Protocol.UsbOp.USER_LIGHT_READ)
+        require(ack.isSuccessAck) {
+            "USER_LIGHT_READ ACK not OK: status=0x%02X".format(ack.status)
+        }
+        val block = ByteArray(Aula04Protocol.BLOCK_SIZE)
+        for (i in 0 until packets) {
+            delay(2L)
+            val rawChunk = getFeatureReport(0).getOrThrow()
+            val body = if (rawChunk.size == Aula04Protocol.USB_REPORT_SIZE + 1) {
+                rawChunk.copyOfRange(1, rawChunk.size)
+            } else {
+                rawChunk
+            }
+            require(body.size >= Aula04Protocol.USB_REPORT_SIZE) {
+                "Short chunk #$i: ${body.size}B"
+            }
+            body.copyInto(block, destinationOffset = i * Aula04Protocol.USB_REPORT_SIZE, startIndex = 0, endIndex = Aula04Protocol.USB_REPORT_SIZE)
+        }
+        onLog?.invoke(
+            PacketLogEntry(
+                timestampMs = System.currentTimeMillis(),
+                direction = "RX",
+                opName = "USER_LIGHT_READ",
+                hex = Aula04Protocol.toHex(block.copyOf(16)),
+                note = "Read 576B (9x64B)"
+            )
+        )
+        runCatching { usbCmd(Aula04Protocol.UsbOp.END, readback = true, onLog = onLog) }
+        block
     }
 }
 

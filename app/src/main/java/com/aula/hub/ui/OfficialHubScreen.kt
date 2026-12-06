@@ -56,7 +56,6 @@ import com.aula.hub.bridge.WebHidBridge
 import com.aula.hub.hidraw.HidrawDeviceInfo
 import com.aula.hub.hidraw.RootHidTransport
 import com.aula.hub.s75pro.S75ProDeviceSelector
-import com.aula.hub.s75pro.S75ProUsbConnectionStatus
 import com.aula.hub.s75pro.S75ProUsbConnectionUiState
 import kotlin.math.roundToInt
 
@@ -520,71 +519,14 @@ fun OfficialHubScreen(
     }
 
     if (showNativeS75Panel) {
-        val statusLabel = when (s75UsbState.status) {
-            S75ProUsbConnectionStatus.DISCONNECTED -> "Đã ngắt kết nối"
-            S75ProUsbConnectionStatus.DISCOVERED -> "Đã phát hiện thiết bị"
-            S75ProUsbConnectionStatus.AMBIGUOUS -> "Nhiều interface trùng khớp"
-            S75ProUsbConnectionStatus.OPENING -> "Đang kết nối..."
-            S75ProUsbConnectionStatus.READING_FEATURE -> "Đang đồng bộ..."
-            S75ProUsbConnectionStatus.CONNECTED -> "Đã kết nối"
-            S75ProUsbConnectionStatus.ERROR -> "Kết nối thất bại"
-        }
-        AlertDialog(
-            onDismissRequest = {
+        S75ProControlPanelDialog(
+            transport = transport,
+            s75UsbState = s75UsbState,
+            onRetryConnect = onRouteS75UsbToNative,
+            onDisconnect = onDisconnectS75Usb,
+            onDismiss = {
                 showNativeS75Panel = false
                 onDisconnectS75Usb()
-            },
-            title = { Text("AULA S75 Pro (USB)") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "hub.aulacn.com chưa hỗ trợ S75 Pro qua USB có dây.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "Trạng thái: $statusLabel",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    if (s75UsbState.status == S75ProUsbConnectionStatus.OPENING ||
-                        s75UsbState.status == S75ProUsbConnectionStatus.READING_FEATURE
-                    ) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                    s75UsbState.errorMessage?.let { err ->
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                val selected = s75UsbState.selectedDevice
-                if (s75UsbState.status == S75ProUsbConnectionStatus.CONNECTED) {
-                    OutlinedButton(onClick = onDisconnectS75Usb) {
-                        Text("Ngắt kết nối")
-                    }
-                } else if (selected != null &&
-                    (s75UsbState.status == S75ProUsbConnectionStatus.DISCOVERED ||
-                        s75UsbState.status == S75ProUsbConnectionStatus.ERROR)
-                ) {
-                    Button(onClick = { onRouteS75UsbToNative(selected) }) {
-                        Text("Thử lại")
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        showNativeS75Panel = false
-                        onDisconnectS75Usb()
-                    }
-                ) {
-                    Text("Quay lại")
-                }
             }
         )
     }

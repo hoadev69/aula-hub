@@ -1,5 +1,7 @@
 package com.aula.hub.s75pro
 
+import java.util.Calendar
+
 /**
  * Pure Kotlin implementation of the AULA "04" keyboard protocol (S75 Pro),
  * derived from verified frames in Livvaa AulaToolkit (`src/shared/protocols/aula04.ts`
@@ -44,6 +46,24 @@ object Aula04Protocol {
         const val MACRO_BEGIN = 0x19
         const val MACRO = 0x15
         const val SCREEN = 0x72
+
+        fun nameOf(op: Int): String = when (op and 0xFF) {
+            BEGIN -> "BEGIN"
+            END -> "END"
+            APPLY -> "APPLY"
+            LIGHT -> "LIGHT"
+            SETTINGS -> "SETTINGS"
+            TIME -> "TIME"
+            KEYMAP -> "KEYMAP"
+            KEYMAP_FN -> "KEYMAP_FN"
+            USER_LIGHT -> "USER_LIGHT"
+            USER_LIGHT_READ -> "USER_LIGHT_READ"
+            LIVE_LIGHT -> "LIVE_LIGHT"
+            MACRO_BEGIN -> "MACRO_BEGIN"
+            MACRO -> "MACRO"
+            SCREEN -> "SCREEN"
+            else -> "0x%02X".format(op and 0xFF)
+        }
     }
 
     object DongleCmd {
@@ -355,6 +375,228 @@ object Aula04Protocol {
 
     fun toHex(bytes: ByteArray): String =
         bytes.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
+
+    // ---- S75 Pro Lighting, Keymap, Macro, Per-Key & Time Helpers (from hoadev69/aula) ----
+
+    data class LightModeDef(val mode: Int, val name: String)
+    data class BarModeDef(val mode: Int, val name: String)
+    data class KeyDef(val code: Int, val name: String, val idx: Int, val light: Int)
+
+    val LIGHT_MODES: List<LightModeDef> = listOf(
+        LightModeDef(1, "Static"),
+        LightModeDef(2, "Single On"),
+        LightModeDef(3, "Single Off"),
+        LightModeDef(4, "Glittering"),
+        LightModeDef(5, "Fluttering"),
+        LightModeDef(6, "Colourful"),
+        LightModeDef(7, "Breath"),
+        LightModeDef(8, "Spectrum"),
+        LightModeDef(9, "Outward"),
+        LightModeDef(10, "Scrolling"),
+        LightModeDef(11, "Rolling"),
+        LightModeDef(12, "Rotating"),
+        LightModeDef(13, "Explode"),
+        LightModeDef(14, "Launch"),
+        LightModeDef(15, "Ripples"),
+        LightModeDef(16, "Flowing"),
+        LightModeDef(17, "Pulsating"),
+        LightModeDef(18, "Tilt"),
+        LightModeDef(19, "Shuttle"),
+        LightModeDef(0, "Off")
+    )
+
+    val BAR_MODES: List<BarModeDef> = listOf(
+        BarModeDef(0x20, "Flowing"),
+        BarModeDef(0x21, "Red"),
+        BarModeDef(0x22, "Blue"),
+        BarModeDef(0x23, "Neon"),
+        BarModeDef(0x24, "Off")
+    )
+
+    val LAYOUT: List<KeyDef> = listOf(
+        KeyDef(0x29, "Esc", 1, 1),
+        KeyDef(0x3A, "F1", 2, 2),
+        KeyDef(0x3B, "F2", 3, 3),
+        KeyDef(0x3C, "F3", 4, 4),
+        KeyDef(0x3D, "F4", 5, 5),
+        KeyDef(0x3E, "F5", 6, 6),
+        KeyDef(0x3F, "F6", 7, 7),
+        KeyDef(0x40, "F7", 8, 8),
+        KeyDef(0x41, "F8", 9, 9),
+        KeyDef(0x42, "F9", 10, 10),
+        KeyDef(0x43, "F10", 11, 11),
+        KeyDef(0x44, "F11", 12, 12),
+        KeyDef(0x45, "F12", 13, 13),
+        KeyDef(0x4C, "Del", 119, 119),
+        KeyDef(0x35, "~`", 19, 19),
+        KeyDef(0x1E, "1", 20, 20),
+        KeyDef(0x1F, "2", 21, 21),
+        KeyDef(0x20, "3", 22, 22),
+        KeyDef(0x21, "4", 23, 23),
+        KeyDef(0x22, "5", 24, 24),
+        KeyDef(0x23, "6", 25, 25),
+        KeyDef(0x24, "7", 26, 26),
+        KeyDef(0x25, "8", 27, 27),
+        KeyDef(0x26, "9", 28, 28),
+        KeyDef(0x27, "0", 29, 29),
+        KeyDef(0x2D, "-", 30, 30),
+        KeyDef(0x2E, "=", 31, 31),
+        KeyDef(0x2A, "Backspace", 103, 103),
+        KeyDef(0x4A, "Home", 117, 117),
+        KeyDef(0x2B, "Tab", 37, 37),
+        KeyDef(0x14, "Q", 38, 38),
+        KeyDef(0x1A, "W", 39, 39),
+        KeyDef(0x08, "E", 40, 40),
+        KeyDef(0x15, "R", 41, 41),
+        KeyDef(0x17, "T", 42, 42),
+        KeyDef(0x1C, "Y", 43, 43),
+        KeyDef(0x18, "U", 44, 44),
+        KeyDef(0x0C, "I", 45, 45),
+        KeyDef(0x12, "O", 46, 46),
+        KeyDef(0x13, "P", 47, 47),
+        KeyDef(0x2F, "[", 48, 48),
+        KeyDef(0x30, "]", 49, 49),
+        KeyDef(0x31, "\\", 67, 67),
+        KeyDef(0x4D, "End", 120, 120),
+        KeyDef(0x39, "CapsLock", 55, 55),
+        KeyDef(0x04, "A", 56, 56),
+        KeyDef(0x16, "S", 57, 57),
+        KeyDef(0x07, "D", 58, 58),
+        KeyDef(0x09, "F", 59, 59),
+        KeyDef(0x0A, "G", 60, 60),
+        KeyDef(0x0B, "H", 61, 61),
+        KeyDef(0x0D, "J", 62, 62),
+        KeyDef(0x0E, "K", 63, 63),
+        KeyDef(0x0F, "L", 64, 64),
+        KeyDef(0x33, ";", 65, 65),
+        KeyDef(0x34, "'", 66, 66),
+        KeyDef(0x28, "Enter", 85, 85),
+        KeyDef(0xE1, "Shift_L", 73, 73),
+        KeyDef(0x1D, "Z", 74, 74),
+        KeyDef(0x1B, "X", 75, 75),
+        KeyDef(0x06, "C", 76, 76),
+        KeyDef(0x19, "V", 77, 77),
+        KeyDef(0x05, "B", 78, 78),
+        KeyDef(0x11, "N", 79, 79),
+        KeyDef(0x10, "M", 80, 80),
+        KeyDef(0x36, ",", 81, 81),
+        KeyDef(0x37, ".", 82, 82),
+        KeyDef(0x38, "/", 83, 83),
+        KeyDef(0xE5, "Shift_R", 84, 84),
+        KeyDef(0x52, "Up", 101, 101),
+        KeyDef(0xE0, "Ctrl_L", 91, 91),
+        KeyDef(0xE3, "Win_L", 92, 92),
+        KeyDef(0xE2, "Alt_L", 93, 93),
+        KeyDef(0x2C, "Space", 94, 94),
+        KeyDef(0xE6, "Alt_R", 95, 95),
+        KeyDef(0xAF, "Fn", 96, 96),
+        KeyDef(0xE4, "Ctrl_R", 98, 98),
+        KeyDef(0x50, "Left", 99, 99),
+        KeyDef(0x51, "Down", 100, 100),
+        KeyDef(0x4F, "Right", 102, 102)
+    )
+
+    sealed class KeyAction {
+        data object Default : KeyAction()
+        data object Disable : KeyAction()
+        data class Key(val code: Int, val mods: Int = 0) : KeyAction()
+        data class Media(val usage: Int) : KeyAction()
+        data class Macro(val index: Int, val mode: Int = 0, val loops: Int = 1) : KeyAction()
+    }
+
+    fun isModifier(code: Int): Boolean = code in 0xE0..0xE7
+    fun modifierBit(code: Int): Int = 1 shl (code - 0xE0)
+
+    fun encodeKeyAction(action: KeyAction?): ByteArray? = when (action) {
+        null, is KeyAction.Default -> null
+        is KeyAction.Disable -> byteArrayOf(0x05, 0x03, 0x00, 0x00)
+        is KeyAction.Key -> {
+            val mods = action.mods and 0xFF
+            if (isModifier(action.code)) {
+                byteArrayOf(0x02, (mods or modifierBit(action.code)).toByte(), 0x00, 0x00)
+            } else {
+                byteArrayOf(0x02, mods.toByte(), (action.code and 0xFF).toByte(), 0x00)
+            }
+        }
+        is KeyAction.Media -> byteArrayOf(
+            0x03,
+            (action.usage and 0xFF).toByte(),
+            ((action.usage shr 8) and 0xFF).toByte(),
+            0x00
+        )
+        is KeyAction.Macro -> byteArrayOf(
+            0x06,
+            (action.index and 0xFF).toByte(),
+            (action.mode and 0xFF).toByte(),
+            (action.loops and 0xFF).toByte()
+        )
+    }
+
+    fun encodeUsbKeymapBlock(actions: Map<Int, KeyAction>): ByteArray {
+        val buf = ByteArray(BLOCK_SIZE)
+        for (k in LAYOUT) {
+            val encoded = encodeKeyAction(actions[k.code]) ?: continue
+            val off = k.idx * 4
+            if (off + 4 <= BLOCK_SIZE - 2) {
+                encoded.copyInto(buf, destinationOffset = off)
+            }
+        }
+        writeTag(buf, BLOCK_SIZE - 2)
+        return buf
+    }
+
+    fun encodeEmptyMacroBlock(): Pair<ByteArray, Int> {
+        val packets = (400 shr 6) + 2 // 8 packets = 512 bytes
+        val out = ByteArray(packets * USB_REPORT_SIZE)
+        for (i in 0 until 400) out[i] = 0xFF.toByte()
+        writeTag(out, out.size - 2)
+        return out to packets
+    }
+
+    fun encodeUserLightBlock(colors: Map<Int, Triple<Int, Int, Int>>): ByteArray {
+        val buf = ByteArray(BLOCK_SIZE)
+        for (k in LAYOUT) {
+            val rgb = colors[k.code] ?: continue
+            val off = k.light * 4
+            if (off + 4 <= BLOCK_SIZE - 2) {
+                buf[off] = (k.light and 0xFF).toByte()
+                buf[off + 1] = (rgb.first and 0xFF).toByte()
+                buf[off + 2] = (rgb.second and 0xFF).toByte()
+                buf[off + 3] = (rgb.third and 0xFF).toByte()
+            }
+        }
+        writeTag(buf, BLOCK_SIZE - 2)
+        return buf
+    }
+
+    fun decodeUserLightBlock(buf: ByteArray): Map<Int, Triple<Int, Int, Int>> {
+        val result = linkedMapOf<Int, Triple<Int, Int, Int>>()
+        for (k in LAYOUT) {
+            val off = k.light * 4
+            if (off + 3 < buf.size) {
+                result[k.code] = Triple(
+                    buf[off + 1].toInt() and 0xFF,
+                    buf[off + 2].toInt() and 0xFF,
+                    buf[off + 3].toInt() and 0xFF
+                )
+            }
+        }
+        return result
+    }
+
+    fun encodeUsbTimePayloadFromCalendar(
+        cal: Calendar = Calendar.getInstance(),
+        slot: Int = 1
+    ): ByteArray = encodeUsbTimePayload(
+        yearTwoDigits = cal.get(Calendar.YEAR) % 100,
+        month = cal.get(Calendar.MONTH) + 1,
+        dayOfMonth = cal.get(Calendar.DAY_OF_MONTH),
+        hour = cal.get(Calendar.HOUR_OF_DAY),
+        minute = cal.get(Calendar.MINUTE),
+        second = cal.get(Calendar.SECOND),
+        dayOfWeek = cal.get(Calendar.DAY_OF_WEEK) - 1,
+        slot = slot
+    )
 
     private fun writeTag(buf: ByteArray, offset: Int) {
         buf[offset] = TAG_BYTE_0
